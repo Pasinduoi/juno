@@ -1,0 +1,101 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, apiFetch } from "./api";
+
+export type VoiceState = "off" | "starting" | "listening" | "transcribing" | "speaking";
+
+interface VoiceEvent { event: string; text?: string; value?: number; message?: string }
+type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };
+
+const NOTE_TIME = 5000;
+
+/** Dictation and reading aloud, done by voice.py on this PC. `onText` gets what was said. */
+export function useVoice(onText: (text: string) => void) {
+  const [state, setState] = useState<VoiceState>("off");
+  const [level, setLevel] = useState(0);
+  const [note, setNote] = useState("");
+  const heard = useRef(onText);
+  useEffect(() => { heard.current = onText; });
+
+  const events = useRef<AbortController | null>(null);
+  const waiting = useRef<Order[]>([]);
+  const sending = useRef(false);
+
+  useEffect(() => {
+    if (!note) return;
+    const id = window.setTimeout(() => setNote(""), NOTE_TIME);
+    return () => clearTimeout(id);
+  }, [note]);
+
+  const handle = useCallback((e: VoiceEvent) => {
+    if (e.event === "listening" || e.event === "transcribing" || e.event === "speaking") setState(e.event);
+    else if (e.event === "level") setLevel(e.value ?? 0);
+    else if (e.event === "text") heard.current(e.text ?? "");
+    else if (e.event === "nothing_heard") setNote("I didn't hear anything. Try again a bit closer to the mic.");
+    else if (e.event === "error") setNote(e.message ?? "Voice didn't work. Try again.");
+    else if (e.event === "idle") { setState("off"); setLevel(0); }
+  }, []);
+
+  /** Opens the line that events arrive on, and resolves once it is open. */
+  const connect = useCallback(async () => {
+    if (events.current) return;
+    const line = new AbortController();
+    events.current = line;
+    try {
+      const res = await apiFetch("/voice/events", { signal: line.signal });
+      if (!res.ok || !res.body) throw new Error("Voice isn't available.");
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      void (async () => {
+        let held = "";
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const parts = (held + value).split("\n\n");
+            held = parts.pop() ?? "";
+            for (const part of parts) if (part.startsWith("data: ")) handle(JSON.parse(part.slice(6)));
+          }
+        } catch { /* the engine closed or this window is closing */ }
+        if (events.current === line) { events.current = null; setState("off"); }
+      })();
+    } catch (e) {
+      if (events.current === line) events.current = null;
+      throw e;
+    }
+  }, [handle]);
+
+  useEffect(() => () => { events.current?.abort(); events.current = null; }, []);
+
+  /** Sends orders one at a time, so the words of an answer arrive in order. */
+  const send = useCallback(async (order: Order) => {
+    const last = waiting.current.at(-1);
+    if (order.do === "say" && last?.do === "say") last.text = (last.text ?? "") + (order.text ?? "");
+    else waiting.current.push({ ...order });
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      while (waiting.current.length) {
+        await connect();
+        await api("/voice", "POST", waiting.current.shift());
+      }
+    } catch (e) {
+      waiting.current = [];
+      setState("off");
+      setNote(e instanceof Error ? e.message : "Voice didn't work. Try again.");
+    } finally {
+      sending.current = false;
+    }
+  }, [connect]);
+
+  const actions = useMemo(() => ({
+    listen: () => { setNote(""); setLevel(0); setState("starting"); void send({ do: "start" }); },
+    finish: () => void send({ do: "stop" }),
+    cancel: () => void send({ do: "cancel" }),
+    say: (text: string) => void send({ do: "say", text }),
+    sayEnd: () => void send({ do: "say_end" }),
+    hush: () => void send({ do: "hush" }),
+  }), [send]);
+
+  return { state, level, note, ...actions };
+}
+
+export type VoiceControls = ReturnType<typeof useVoice>;

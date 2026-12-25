@@ -1,0 +1,172 @@
+"""Tests voice.py without Juno, a microphone or any sound. About a minute.
+
+    env/Scripts/python.exe test_voice.py [--mic]     --mic also opens the real mic for 2 s
+"""
+import ctypes, json, os, queue, subprocess, sys, threading, time
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import voice as v
+
+failed = []
+
+
+def check(name, ok, detail=""):
+    print(("PASS " if ok else "FAIL ") + name + (f"  ({detail})" if detail else ""), flush=True)
+    if not ok:
+        failed.append(name)
+
+
+def memory():
+    class M(ctypes.Structure):
+        _fields_ = [("cb", ctypes.c_ulong), ("faults", ctypes.c_ulong)] + [
+            (n, ctypes.c_size_t) for n in ("peak", "now", "a", "b", "c", "d", "commit", "peak_commit")]
+    m = M(); m.cb = ctypes.sizeof(m)
+    k = ctypes.WinDLL("kernel32"); k.GetCurrentProcess.restype = ctypes.c_void_p
+    k.K32GetProcessMemoryInfo(ctypes.c_void_p(k.GetCurrentProcess()), ctypes.byref(m), m.cb)
+    return m.now >> 20, m.peak >> 20
+
+
+events = queue.Queue()
+seen = []
+def on_event(name, value):
+    if name != "level":
+        seen.append((name, value, time.monotonic()))
+        events.put(name)
+
+
+def wait(name, secs=40):
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        try:
+            if events.get(timeout=.2) == name:
+                return True
+        except queue.Empty:
+            pass
+    return False
+
+
+def reset():
+    seen.clear()
+    while not events.empty():
+        events.get()
+
+
+def blocks(audio, live=False):
+    for i in range(0, len(audio), 1024):
+        if live:
+            time.sleep(1024 / v.RATE)
+        yield audio[i:i + 1024]
+
+
+def names():
+    return [n for n, *_ in seen]
+
+
+# ---- text for speaking ----
+stream = iter(["Hello the", "re, this is one. An", "d two", "! Pi is 3.14 today.\n", "- last"])
+check("sentences are split as they arrive",
+      [s.strip() for s in v._sentences(stream)] == ["Hello there, this is one.", "And two! Pi is 3.14 today.", "- last"])
+check("code, links and marks are not spoken",
+      v.speakable("## **Hi** [docs](http://x.y) see https://a.b/c `x` | y 😀") == "Hi docs see a link x y"
+      and v.speakable("```py\nprint(1)\n```") == "")
+got = "".join(v.speakable(s) + "|" for s in v._sentences(iter(["Here is the code you want.\n```py\nx = 1. \ny = 2\n", "```\nThat is all of it."])))
+check("a code block split across pieces stays silent", "x =" not in got and "y =" not in got and "That is all" in got, got)
+
+# ---- speech in, using the built-in voice as the speaker ----
+t = time.monotonic(); voice = v.Voice(on_event, silent=True); voice._load_ears()
+print(f"     speech to text loaded in {time.monotonic() - t:.1f}s, memory {memory()[0]} MB")
+t = time.monotonic(); voice._load_mouth()
+print(f"     voice loaded in {time.monotonic() - t:.1f}s, memory {memory()[0]} MB")
+LINE = "What is the weather like in London, and should I take an umbrella?"
+raw, rate = voice._kokoro.create(LINE, voice="bm_george", lang="en-gb")
+n = int(len(raw) * v.RATE / rate)
+speech = np.interp(np.linspace(0, len(raw), n, endpoint=False), np.arange(len(raw)), raw).astype(np.float32)
+hiss = lambda secs: (np.random.default_rng(1).normal(0, .002, int(secs * v.RATE))).astype(np.float32)
+pause = hiss(5)
+
+reset(); voice.start(blocks(np.concatenate([hiss(1), speech, pause]))); wait("idle")
+text = next((x for name, x, _ in seen if name == "text"), "")
+took = next((b[2] - a[2] for a in seen if a[0] == "transcribing" for b in seen if b[0] == "text"), 0)
+check("a spoken question becomes text", "umbrella" in (text or "").lower() and "london" in text.lower(), text)
+check("events come in order", names() == ["listening", "transcribing", "text", "idle"], str(names()))
+print(f"     {len(speech) / v.RATE:.1f}s of speech became text in {took:.1f}s")
+
+reset(); voice.start(blocks(hiss(12))); wait("idle")
+check("quiet gives nothing_heard, not invented words", names() == ["listening", "transcribing", "nothing_heard", "idle"], str(names()))
+
+reset(); voice.start(blocks(np.concatenate([speech, hiss(30)]), live=True)); time.sleep(1.5); voice.cancel(); wait("idle", 5)
+check("cancel throws the recording away", names() == ["listening", "idle"], str(names()))
+
+reset(); voice.start(blocks(np.concatenate([speech, hiss(30)]), live=True)); time.sleep(len(speech) / v.RATE + .2)
+t = time.monotonic(); voice.stop(); wait("transcribing", 5); d = time.monotonic() - t; wait("idle")
+check("stop ends it at once", d < .3 and "text" in names(), f"{d:.2f}s")
+
+reset(); voice.start(blocks(np.concatenate([speech, hiss(3)]))); wait("transcribing")
+t = time.monotonic(); voice.cancel(); wait("idle", 5); d = time.monotonic() - t
+again = voice.start(blocks(np.concatenate([speech, hiss(3)])))
+check("cancel while writing it down is instant", d < .1, f"{d:.2f}s")
+wait("idle"); time.sleep(2)
+check("...and a new recording works straight away, with nothing left over from the old one",
+      again and names() == ["listening", "transcribing", "idle", "listening", "transcribing", "text", "idle"], str(names()))
+
+reset(); voice.start(blocks(np.concatenate([speech, hiss(30)]), live=True)); time.sleep(.5); voice.cancel()
+again = voice.start(blocks(np.concatenate([speech, hiss(3)]))); wait("idle"); wait("idle")
+check("cancel then start at once works while recording",
+      again and names() == ["listening", "idle", "listening", "transcribing", "text", "idle"], str(names()))
+
+# ---- speech out ----
+def tokens():
+    for word in "Yes, take one with you. It looks wet all afternoon, so an umbrella is a good idea.".split(" "):
+        time.sleep(.05); yield word + " "
+reset(); t = time.monotonic(); voice.say(tokens()); wait("speaking"); first = time.monotonic() - t; wait("idle")
+check("a streamed answer is read aloud", names() == ["speaking", "idle"], f"first word after {first:.1f}s")
+reset(); voice.say("This is a long sentence that goes on for quite a while, so there is time to interrupt it. And another."); wait("speaking")
+time.sleep(.4); t = time.monotonic(); voice.hush(); wait("idle", 5); d = time.monotonic() - t
+check("hush goes quiet within 0.2s", d < .2, f"{d:.2f}s")
+now, peak = memory()
+check("memory with both loaded is under 1.5 GB", peak < 1536, f"{now} MB now, {peak} MB at most")
+if "--mic" in sys.argv:
+    reset(); voice.start(); ok = wait("listening", 5); time.sleep(2); voice.cancel(); wait("idle", 5)
+    check("the real microphone opens and closes", ok and names() == ["listening", "idle"], str(names()))
+voice.close()
+
+# ---- as Juno runs it ----
+p = subprocess.Popen([sys.executable, str(HERE / "voice.py"), "--serve", "--silent"], stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+lines = queue.Queue()
+threading.Thread(target=lambda: [lines.put(l) for l in p.stdout], daemon=True).start()
+def order(**k): p.stdin.write(json.dumps(k) + "\n"); p.stdin.flush()
+def until(event, secs=30):
+    out = []
+    end = time.monotonic() + secs
+    while time.monotonic() < end:
+        try:
+            out.append(json.loads(lines.get(timeout=.2)))
+        except queue.Empty:
+            continue
+        if out[-1]["event"] == event:
+            break
+    return [e["event"] for e in out]
+check("serve: ready", until("ready") == ["ready"])
+for piece in ("It is café ", "weather today. ", "Bring a coat."):
+    order(do="say", text=piece)
+order(do="say_end")
+check("serve: reads streamed pieces", until("idle") == ["speaking", "idle"])
+order(do="say", text="First sentence of a long answer that keeps going. "); until("speaking")
+order(do="hush"); a = until("idle", 5); order(do="say", text="This must not be spoken. "); order(do="say_end")
+time.sleep(1.5); check("serve: hush drops the rest of that answer", a == ["idle"] and lines.empty())
+p.stdin.write("not json\n"); order(do="nonsense"); order(do="say", text="Still working fine."); order(do="say_end")
+check("serve: survives bad lines", until("idle") == ["speaking", "idle"])
+p.stdin.close()
+try:
+    check("serve: exits when Juno goes", p.wait(5) == 0)
+except subprocess.TimeoutExpired:
+    p.kill(); check("serve: exits when Juno goes", False)
+log = p.stderr.read()
+check("serve: nothing spoken appears in the log", "caf" not in log and "coat" not in log and "answer" not in log, f"{len(log)} characters logged")
+print("\nALL PASSED" if not failed else f"\n{len(failed)} FAILED: {failed}", flush=True)
+os._exit(bool(failed))

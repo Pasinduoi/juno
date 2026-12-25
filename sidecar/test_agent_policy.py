@@ -1,0 +1,251 @@
+"""Checks for the agent's safety rules. Run: python -m unittest discover sidecar"""
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+sys.modules["llama_cpp"] = None  # not needed here, and slow to load
+
+from agent import Repeats, next_time
+from agent_desktop import DesktopError, Plan, click_sends, parse_keys, sends, spends
+from agent_policy import HOME, Context, PathError, check_folder, judge
+from agent_tools import ToolError, _check_host, find_files, list_files, move_file, trash_file
+
+
+class FakeDesktop:
+    result = Plan()
+
+    def plan(self, tool, args):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class Policy(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir=HOME)
+        self.base = Path(os.path.realpath(self.temp.name))
+        self.ctx = Context(folders=[self.base], desktop=FakeDesktop())
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def says(self, tool, level="folder", **args):
+        self.ctx.level = level
+        return judge(self.ctx, tool, {k.rstrip("_"): v for k, v in args.items()}).decision
+
+    def test_work_inside_the_folder_is_automatic(self):
+        for tool in ("read", "write", "edit", "list_files", "find_files"):
+            self.assertEqual(self.says(tool, path="notes/a.txt"), "allow", tool)
+        self.assertEqual(self.says("list_files"), "allow")
+        self.assertEqual(self.says("move_file", from_="a.txt", to="b/a.txt"), "allow")
+
+    def test_outside_needs_an_ok(self):
+        for path in ("../other.txt", str(HOME / "Desktop" / "x.txt"), "~/Desktop/x.txt", "/c/Temp/x.txt",
+                     str(self.base) + "-sibling/x.txt", "sub/../../x.txt"):
+            for tool in ("read", "write"):
+                self.assertEqual(self.says(tool, path=path), "ask", path)
+        self.assertEqual(self.says("move_file", from_="a.txt", to="~/Desktop/a.txt"), "ask")
+
+    def test_private_places_are_off_limits_at_every_level(self):
+        for path in ("~/.ssh/id_ed25519", "~/.juno/agent/settings.json", "~/AppData/Local/Google/Chrome/User Data/Default/Login Data", ".env",
+                     "sub/.env.local", "key.pem", "\\\\server\\share\\x", "//server/share/x", "\\\\?\\C:\\x",
+                     "a.txt:stream", "NUL", "C:x.txt", ".env.", ".env "):
+            for level in ("ask", "folder", "full"):
+                for tool in ("read", "write", "edit", "trash_file"):
+                    if path.strip() == ".env" or path != path.strip():
+                        continue
+                    self.assertEqual(self.says(tool, level, path=path), "deny", (path, tool, level))
+        self.assertEqual(self.says("write", "full", path="C:/Windows/System32/drivers/etc/hosts"), "deny")
+
+    def test_full_access_reads_appdata_except_sign_ins(self):
+        app = "~/AppData/"
+        for path in ("Local/Claude-Data", "Local", "Roaming/Some Game/settings.ini", "Local/App/logs/main.log",
+                     "Local/App/tokenizer.json", "Roaming/App/author.txt", "Local/App/session-notes.txt",
+                     "Roaming/discord/settings.json"):
+            for tool in ("read", "list_files", "find_files"):
+                self.assertEqual(self.says(tool, "full", path=app + path), "allow", path)
+                for level in ("ask", "folder"):
+                    self.assertEqual(self.says(tool, level, path=app + path), "deny", path)
+            for tool in ("write", "edit", "trash_file"):
+                self.assertEqual(self.says(tool, "full", path=app + path), "deny", (tool, path))
+            self.assertEqual(self.says("move_file", "full", from_=app + path, to="x"), "deny")
+        chrome = "Local/Google/Chrome/User Data/"
+        for path in (chrome + "Local State", chrome + "Default/Login Data For Account", chrome + "Default/Network/Cookies",
+                     chrome + "Default/Web Data", chrome + "Default/Login Data-journal", chrome + "Default/Sessions/Tabs_1",
+                     "Roaming/Mozilla/Firefox/Profiles/x/logins.json", "Roaming/Mozilla/Firefox/Profiles/x/key4.db",
+                     "Roaming/Mozilla/Firefox/Profiles/x/cookies.sqlite", "Roaming/discord/Local Storage/leveldb/1.ldb",
+                     "Roaming/Microsoft/Credentials/ABC", "Roaming/Microsoft/Protect/S-1/x", "Local/Microsoft/Vault/x",
+                     "Local/Packages/x/AC/TokenBroker/Accounts/a.tbacct", "Roaming/Claude/config.json",
+                     "Local/Claude-Data/x/claude_desktop_config.json", "Local/Claude-Data/x/.claude/a.txt",
+                     "Roaming/Code/User/globalStorage/state.vscdb", "Roaming/GitHub CLI/hosts.yml", "Roaming/App/auth.json",
+                     "Roaming/App/access_tokens.db", "Roaming/App/passwords.txt", "Local/App/session.json", "Local/App/.env",
+                     "Local/Steam/config/loginusers.vdf", "Roaming/Telegram Desktop/tdata/key_datas",
+                     "Roaming/.minecraft/launcher_accounts.json", "Roaming/Mozilla/Firefox/Profiles/x/sessionstore.jsonlz4",
+                     "Roaming/Cursor/logs/1/cursorAuthDebug.log", "Local/NVIDIA Corporation/NVIDIA App/Account.json"):
+            for tool in ("read", "list_files", "find_files"):
+                self.assertEqual(self.says(tool, "full", path=app + path), "deny", path)
+
+    def test_searches_skip_sign_ins_in_appdata(self):
+        folder = self.base / "AppData" / "App"
+        (folder / "Local Storage").mkdir(parents=True)
+        for name in ("notes.txt", "Cookies", "auth.json", "Local Storage/a.log"):
+            (folder / name).write_text("needle", "utf-8")
+        listed, found = list_files(folder, True), find_files(folder, "", "needle", True)
+        for text in (listed, found):
+            self.assertIn("notes.txt", text)
+            for hidden in ("Cookies", "auth.json", "Local Storage"):
+                self.assertNotIn(hidden, text)
+        self.assertNotIn("notes.txt", list_files(folder))
+
+    def test_links_are_followed(self):
+        import _winapi
+        link = self.base / "link"
+        _winapi.CreateJunction(str(HOME / ".juno"), str(link))
+        try:
+            self.assertEqual(self.says("read", path="link/agent/token"), "deny")
+        finally:
+            os.rmdir(link)
+
+    def test_commands(self):
+        self.assertEqual(self.says("powershell", command="Get-Date"), "ask")
+        self.assertEqual(self.says("powershell", "full", command="Get-Date"), "allow")
+        for command in ("Remove-Item x", "rm -r x", "iwr http://x", "& { del x }", "reg add HKCU\\x", "pip install x",
+                        "powershell -enc ZQBjAGgAbwAgAGgAaQAgAGgAaQA=", "[IO.File]::Delete('x')", "git push",
+                        "cat ~/.ssh/id_rsa", "shutdown /s"):
+            self.assertEqual(self.says("powershell", command=command), "ask", command)
+            self.assertEqual(self.says("powershell", "full", command=command), "allow", command)
+        for command in ("Send-MailMessage -To a@b.c", "$w = New-Object -ComObject WScript.Shell; $w.SendKeys('hi')"):
+            self.assertEqual(self.says("powershell", command=command), "ask", command)
+            self.assertEqual(self.says("powershell", "full", command=command), "allow", command)
+
+    def test_full_access_never_asks_about_files_or_pages(self):
+        for tool in ("read", "write", "edit", "list_files", "trash_file"):
+            self.assertEqual(self.says(tool, "full", path="~/Desktop/x.txt"), "allow", tool)
+        self.assertEqual(self.says("write", "full", path=".git/config"), "allow")
+        self.assertEqual(self.says("web_fetch", "full", url="https://example.com/a?b=2"), "allow")
+        self.assertEqual(Context(folders=[self.base]).level, "full")
+
+    def test_apps(self):
+        fake = self.ctx.desktop
+        fake.result = Plan(app="Discord", summary="Click “Friends” in Discord", hwnd=5)
+        self.assertEqual(self.says("click", "full", element=1), "allow")
+        self.assertEqual(self.says("click", "ask", element=1), "ask")
+        self.assertEqual(self.says("click", "folder", element=1), "ask")
+        self.ctx.allowed.add("app\nDiscord")  # one OK covers the app for the whole task
+        self.assertEqual(self.says("type_text", "folder", text="hi"), "allow")
+        fake.result = Plan(app="Discord", summary="Press enter in Discord\nhi", sends=True, hwnd=5)
+        for level, want in (("ask", "ask"), ("folder", "ask"), ("full", "allow")):
+            self.assertEqual(self.says("press_keys", level, keys="enter"), want, level)
+        fake.result = Plan(app="Chrome", summary="Click “Buy now”", sends=True, spends=True, hwnd=5)
+        for level in ("ask", "folder", "full"):
+            self.assertEqual(self.says("click", level, element=1), "ask", level)
+        fake.result = Plan(app="Juno", blocked="This is Juno itself.", hwnd=6)
+        self.assertEqual(self.says("click", "full", element=1), "deny")
+        fake.result = DesktopError("old number")
+        self.assertIsNone(judge(self.ctx, "click", {"element": 1}).clears)
+
+    def test_what_counts_as_sending(self):
+        enter = parse_keys("enter")
+        self.assertTrue(sends("discord", enter, "Message @Sam", "text box"))
+        self.assertTrue(sends("some game", enter, "", ""))
+        self.assertTrue(sends("chrome", parse_keys("ctrl+enter"), "Message Body", "text box"))
+        self.assertTrue(sends("chrome", parse_keys("space"), "Send", "button"))
+        self.assertTrue(sends("outlook", parse_keys("alt+s"), "", ""))
+        self.assertFalse(sends("discord", enter, "Quick switcher", "dropdown"))
+        self.assertFalse(sends("discord", parse_keys("shift+enter"), "Message @Sam", "text box"))
+        self.assertFalse(sends("chrome", enter, "Address and search bar", "text box"))
+        self.assertFalse(sends("notepad", enter, "Text editor", "text box"))
+        for label in ("Send", "Send message", "Post", "Place your order", "Buy now", "Start Voice Call"):
+            self.assertTrue(click_sends("chrome", label, "button"), label)
+        for label in ("Friends", "Settings", "Posts", "Sender name", "Search"):
+            self.assertFalse(click_sends("chrome", label, "button"), label)
+        self.assertTrue(click_sends("discord", "", "button"))
+        for keys in ("win+r", "alt+f4", "alt+tab", "ctrl+esc", "a b", "", "ctrl"):
+            with self.assertRaises(DesktopError, msg=keys):
+                parse_keys(keys)
+
+    def test_what_could_cost_money(self):
+        for process, title, label in (("chrome", "Shop", "Buy now"), ("chrome", "Shop", "Place your order"),
+                                      ("chrome", "Checkout - Shop", "Continue"), ("discord", "Nitro", "Purchase")):
+            self.assertTrue(spends(process, title, label), label)
+        for process, title, label in (("discord", "@Sam - Discord", "Message @Sam"), ("chrome", "Gmail", "Send"),
+                                      ("discord", "#checkout - Discord", "Message #checkout")):
+            self.assertFalse(spends(process, title, label), label)
+
+    def test_going_in_circles(self):
+        def run(calls):
+            r = Repeats()
+            said = []
+            for tool, target, output in calls:
+                said.append(r.check(tool, target, {"path": "a", "text": target}))
+                r.add("Not run" if said[-1] else output)
+            return said
+        stuck = [("powershell", f"dir C:\\x -Depth {n}", "(no output)") for n in range(100, 900, 100)]
+        self.assertEqual(run(stuck), ["", "", "", "warn", "", "", "", "stop"])
+        for fine in ([("powershell", "Get-Date", str(n)) for n in range(20)],  # new results every time
+                     [("edit", f"change {n}", "Replaced 1 block.") for n in range(20)],
+                     [("move_file", f"{n}.jpg → photo {n}.jpg", "Moved.") for n in range(20)],
+                     [("read", "a.txt", "x"), ("write", "b", "ok"), ("read", "a.txt", "x")]):
+            self.assertEqual(set(run(fine)), {""}, fine[0])
+
+    def test_ok_covers_only_the_exact_action(self):
+        self.ctx.allowed.add("powershell\nGet-Date")
+        self.assertEqual(self.says("powershell", command="Get-Date"), "allow")
+        self.assertEqual(self.says("powershell", command="Get-Date; rm x"), "ask")
+
+    def test_levels_and_deletes(self):
+        self.assertEqual(self.says("write", "ask", path="a.txt"), "ask")
+        self.assertEqual(self.says("trash_file", path="a.txt"), "ask")
+        self.assertEqual(self.says("trash_file", "full", path="a.txt"), "allow")
+        self.assertEqual(self.says("trash_file", "full", path="."), "deny")
+        self.assertEqual(self.says("write", path=".git/hooks/pre-commit"), "ask")
+        self.assertEqual(self.says("bash", "full", command="ls"), "deny")
+
+    def test_web(self):
+        self.assertEqual(self.says("web_fetch", url="https://example.com/"), "allow")
+        self.assertEqual(self.says("web_fetch", url="https://example.com/?d=secret"), "ask")
+        self.assertEqual(self.says("web_fetch", url="file:///c:/x"), "deny")
+        self.ctx.known_urls.add("https://example.com/a?b=1")
+        self.assertEqual(self.says("web_fetch", url="https://example.com/a?b=1"), "allow")
+        for url in ("http://127.0.0.1:8765/", "http://localhost/", "http://192.168.1.1/", "http://[::1]/", "http://0x7f.1/"):
+            with self.assertRaises(ToolError, msg=url):
+                _check_host(url)
+
+    def test_folder_choice(self):
+        for bad in ("C:\\", str(HOME), str(HOME / ".ssh"), "C:\\Windows", str(HOME / "AppData"), "Z:\\nope"):
+            with self.assertRaises(PathError, msg=bad):
+                check_folder(bad)
+        self.assertEqual(check_folder(str(self.base)), self.base)
+
+    def test_file_tools(self):
+        (self.base / "a.txt").write_text("hello\nneedle here")
+        (self.base / ".env").write_text("needle SECRET")
+        self.assertIn("2: needle here", find_files(self.base, "", "needle"))
+        self.assertNotIn("SECRET", find_files(self.base, "", "needle"))
+        self.assertNotIn(".env", list_files(self.base))
+        move_file(self.base / "a.txt", self.base / "new" / "b.txt")
+        (self.base / "a.txt").write_text("other")
+        with self.assertRaises(ToolError):
+            move_file(self.base / "a.txt", self.base / "new" / "b.txt")
+        trash_file(self.base / "a.txt")
+        self.assertFalse((self.base / "a.txt").exists())
+
+    def test_schedule_times(self):
+        friday = datetime(2026, 12, 25, 10, 0).timestamp()
+        at = lambda **s: datetime.fromtimestamp(next_time(s, friday)).strftime("%a %d %H:%M")
+        self.assertEqual(at(repeat="daily", time="09:00"), "Sat 26 09:00")
+        self.assertEqual(at(repeat="daily", time="11:30"), "Fri 25 11:30")
+        self.assertEqual(at(repeat="weekdays", time="09:00"), "Mon 28 09:00")
+        self.assertEqual(at(repeat="weekly", day=4, time="09:00"), "Fri 01 09:00")
+        self.assertEqual(at(repeat="hours", every=3), "Fri 25 13:00")
+        self.assertIsNone(next_time({"repeat": "once", "at": friday - 1}, friday))
+
+
+if __name__ == "__main__":
+    unittest.main()

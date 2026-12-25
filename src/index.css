@@ -1,0 +1,26 @@
+/* Only scan the interface. Tailwind would otherwise read the whole project folder. */
+@import "tailwindcss" source("./");
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource/instrument-serif/latin-400.css";
+@import "@fontsource/instrument-serif/latin-400-italic.css";
+@import "@fontsource/ibm-plex-mono/latin-400.css";
+@import "@fontsource/ibm-plex-mono/latin-500.css";
+@import "./theme.css";
+
+/* ── Mascot ─────────────────────────────────────────────────────────
+   --pace is how fast it spins. useCalmMotion reads it, so the craft speeds up and
+   slows down from where it is instead of jumping to a new angle. */
+.mascot { --pace: 1; --mascot: var(--color-ink); transition: opacity .4s ease; }
+.mascot svg { display: block; overflow: visible; }
+.mascot-spin { transform-origin: 24px 24px; animation: turn 14s linear infinite; }
+.mascot-ink { fill: var(--mascot); transition: fill .3s ease; }
+.mascot-line { stroke: var(--mascot); transition: stroke .3s ease; }
+.mascot-gap { stroke: var(--color-sheet); }
+.mascot-core { fill: var(--color-red); }
+.mascot-typing { --pace: 2.5; }
+.mascot-generating { --pace: 7; }
+.mascot-sleeping { --pace: .25; opacity: .4; }
+.mascot-alert { --pace: 12; --mascot: var(--color-red); }
+.mascot-demonic { --pace: 24; --mascot: var(--color-red); animation: mascot-shake .15s steps(2) infinite; }
+.mascot-alert .mascot-core, .mascot-demonic .mascot-core { fill: var(--color-sheet); }
+@keyframes mascot-shake { 50% { transform: translateX(1px); } }

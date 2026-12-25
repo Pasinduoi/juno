@@ -1,0 +1,105 @@
+"""HTTP routes for the agent. main.py protects them with the app's token."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+from agent import manager
+
+router = APIRouter(prefix="/agent")
+
+
+class NewRun(BaseModel):
+    task: str
+    folders: list[str] | None = None
+    level: str | None = None
+
+
+class Reply(BaseModel):
+    text: str
+
+
+class Decision(BaseModel):
+    decision: str
+    note: str = ""
+
+
+class AgentSettings(BaseModel):
+    folders: list[str]
+    level: str
+
+
+def _try(action: Callable, *args):
+    try:
+        return action(*args)
+    except KeyError as exc:
+        raise HTTPException(404, "That no longer exists.") from exc
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/state")
+def state(rev: int = -1) -> dict:
+    return {"rev": rev, "same": True} if rev == manager.rev else manager.state()
+
+
+@router.get("/runs/{run_id}")
+def run(run_id: str) -> dict:
+    return _try(lambda: manager.runs[run_id].data)
+
+
+@router.post("/runs")
+def add(body: NewRun) -> dict:
+    return {"id": _try(manager.add, body.task, body.folders, body.level)["id"]}
+
+
+@router.post("/runs/{run_id}/reply")
+def reply(run_id: str, body: Reply) -> dict:
+    _try(manager.reply, run_id, body.text)
+    return {"ok": True}
+
+
+@router.post("/runs/{run_id}/stop")
+def stop(run_id: str) -> dict:
+    _try(manager.stop, run_id)
+    return {"ok": True}
+
+
+@router.post("/runs/{run_id}/seen")
+def seen(run_id: str) -> dict:
+    _try(manager.see, run_id)
+    return {"ok": True}
+
+
+@router.delete("/runs/{run_id}")
+def delete(run_id: str) -> dict:
+    _try(manager.delete, run_id)
+    return {"ok": True}
+
+
+@router.post("/approvals/{approval_id}")
+def decide(approval_id: str, body: Decision) -> dict:
+    if not _try(manager.decide, approval_id, body.decision, body.note):
+        raise HTTPException(409, "This question has already been answered.")
+    return {"ok": True}
+
+
+@router.put("/settings")
+def settings(body: AgentSettings) -> dict:
+    _try(manager.save_settings, body.folders, body.level)
+    return {"ok": True}
+
+
+@router.put("/schedules")
+def save_schedule(body: dict) -> dict:
+    _try(manager.save_schedule, body)
+    return {"ok": True}
+
+
+@router.delete("/schedules/{schedule_id}")
+def delete_schedule(schedule_id: str) -> dict:
+    _try(manager.delete_schedule, schedule_id)
+    return {"ok": True}

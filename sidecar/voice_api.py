@@ -1,0 +1,158 @@
+"""Voice: runs voice.py (dictation and reading aloud) as its own program and passes its events on.
+
+It has its own Python in ~/.juno/voice, because its libraries would make this sidecar slow
+to start. It starts on first use and closes when unused, since it needs up to 0.8 GB of
+memory that the model can use. main.py protects these routes with the app's token.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+from collections.abc import AsyncGenerator, Callable
+from pathlib import Path
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from llama_server import kill_with_parent
+
+VOICE = Path.home() / ".juno" / "voice"
+COMMAND = [str(VOICE / "env" / "Scripts" / "python.exe"), str(VOICE / "voice.py"), "--serve"]
+UNUSED_SECONDS = 10 * 60
+_KEEP_ALIVE = 3  # seconds; also how soon a closed window is noticed
+
+router = APIRouter(prefix="/voice")
+
+
+class Order(BaseModel):
+    do: Literal["start", "stop", "cancel", "say", "say_end", "hush"]
+    text: str = ""
+
+
+def installed() -> bool:
+    return all(Path(p).is_file() for p in COMMAND[:2])
+
+
+class VoiceProcess:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        self._job = None
+        self._unused: threading.Timer | None = None
+        self.listeners: set[Callable[[dict], None]] = set()
+
+    def _tell(self, event: dict) -> None:
+        for listener in list(self.listeners):
+            listener(event)
+
+    def order(self, order: dict, start: bool = True) -> None:
+        with self._lock:
+            if self._process is None or self._process.poll() is not None:
+                if not start:
+                    return
+                self._start()
+            self._wait_for_use(False)
+            self._write(order)
+
+    def _write(self, order: dict) -> None:
+        try:
+            self._process.stdin.write((json.dumps(order) + "\n").encode())
+            self._process.stdin.flush()
+        except OSError:
+            pass  # it stopped; _read reports that
+
+    def _start(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k not in ("JUNO_TOKEN", "PYTHONHOME", "PYTHONPATH")}
+        frozen = sys.platform == "win32" and getattr(sys, "frozen", False)
+        if frozen:  # or it would load this program's libraries instead of its own
+            ctypes.windll.kernel32.SetDllDirectoryW(None)
+        try:
+            with open(VOICE / "voice.log", "wb") as log:  # technical errors only, never what was said
+                self._process = subprocess.Popen(
+                    COMMAND, cwd=VOICE, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+        finally:
+            if frozen:
+                ctypes.windll.kernel32.SetDllDirectoryW(sys._MEIPASS)
+        self._job = kill_with_parent(self._process)
+        threading.Thread(target=self._read, args=(self._process,), daemon=True).start()
+
+    def _read(self, process: subprocess.Popen) -> None:
+        for line in process.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("event") == "idle":
+                self._wait_for_use(True)
+            self._tell(event)
+        if process.wait():
+            self._tell({"event": "error", "message": "Voice stopped unexpectedly. Try again."})
+        self._tell({"event": "idle"})
+
+    def _wait_for_use(self, on: bool) -> None:
+        """Closes the program when nobody has used it for a while."""
+        if self._unused:
+            self._unused.cancel()
+            self._unused = None
+        if on:
+            self._unused = threading.Timer(UNUSED_SECONDS, self.close)
+            self._unused.daemon = True
+            self._unused.start()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._process and self._process.poll() is None:
+                self._write({"do": "close"})
+
+
+voice = VoiceProcess()
+
+
+@router.post("")
+def order(body: Order) -> dict:
+    if not installed():
+        raise HTTPException(503, "Voice isn't installed.")
+    try:
+        # Only a new action starts the program, not the tail of one it already dropped.
+        voice.order(body.model_dump(exclude_defaults=True), start=body.do in ("start", "say"))
+    except OSError as exc:
+        raise HTTPException(500, "Voice couldn't start.") from exc
+    return {"ok": True}
+
+
+@router.get("/events")
+async def events() -> StreamingResponse:
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue[dict] = asyncio.Queue()
+
+    def listener(event: dict) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    async def stream() -> AsyncGenerator[str, None]:
+        voice.listeners.add(listener)
+        try:
+            yield ": connected\n\n"
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), _KEEP_ALIVE)
+                    yield f"data: {json.dumps(event)}\n\n"
+                except TimeoutError:
+                    yield ": still here\n\n"
+        finally:
+            voice.listeners.discard(listener)
+            if not voice.listeners:  # the window is gone: never leave the mic on
+                voice.order({"do": "cancel"}, start=False)
+                voice.order({"do": "hush"}, start=False)
+                voice.order({"do": "say_end"}, start=False)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})

@@ -1,0 +1,100 @@
+/**
+ * Juno's extension for the Pi agent.
+ *
+ * Pi runs tools without asking. This extension sends every tool call to the sidecar
+ * first (over Pi's RPC dialog channel) and blocks it unless the sidecar says "allow".
+ * The rules live in agent_policy.py. Anything unexpected here blocks the call.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
+
+/** Asks the sidecar and waits, for as long as the user needs to answer. */
+async function ask(ctx: any, method: string, payload: unknown, signal?: AbortSignal) {
+  const reply = await ctx.ui.input(`juno:${method}`, JSON.stringify(payload), { signal });
+  if (typeof reply !== "string") throw new Error("No answer from Juno");
+  return JSON.parse(reply);
+}
+
+export default function (pi: ExtensionAPI) {
+  pi.on("session_start", async (_event, ctx) => {
+    // The sidecar won't send a task until it has seen this.
+    ctx.ui.notify("juno:ready", "info");
+  });
+
+  pi.on("tool_call", async (event, ctx) => {
+    try {
+      const answer = await ask(ctx, "gate", {
+        id: event.toolCallId,
+        tool: event.toolName,
+        input: event.input,
+      }, ctx.signal);
+      if (answer.decision !== "allow") {
+        return { block: true, reason: String(answer.reason ?? "Not allowed.") };
+      }
+      // Use the exact paths that were checked, so both sides mean the same file.
+      Object.assign(event.input as object, answer.input ?? {});
+    } catch (error) {
+      return { block: true, reason: `Safety check failed: ${error}` };
+    }
+  });
+
+  const tool = (name: string, description: string, parameters: any) =>
+    pi.registerTool({
+      name,
+      label: name,
+      description,
+      promptSnippet: description,
+      parameters,
+      async execute(_id, params, signal, _onUpdate, ctx) {
+        const answer = await ask(ctx, "tool", { tool: name, input: params }, signal);
+        if (answer.error) throw new Error(answer.error);
+        const content: any[] = [{ type: "text", text: String(answer.text) }];
+        if (answer.image) content.push({ type: "image", data: answer.image, mimeType: "image/jpeg" });
+        return { content, details: {} };
+      },
+    });
+
+  tool("web_search", "Search the web. Returns titles, snippets and links.",
+    Type.Object({ query: Type.String({ description: "Short, specific search query" }) }));
+  tool("web_fetch", "Read a web page as text. Prefer links returned by web_search.",
+    Type.Object({ url: Type.String({ description: "Full http(s) address" }) }));
+  tool("list_files", "List what is in a folder, with sizes and dates.",
+    Type.Object({ path: Type.Optional(Type.String({ description: "Folder; default is the working folder" })) }));
+  tool("find_files", "Find files under a folder by name and/or by text inside them.",
+    Type.Object({
+      path: Type.Optional(Type.String({ description: "Folder to search; default is the working folder" })),
+      name: Type.Optional(Type.String({ description: "File name pattern, such as *.pdf" })),
+      text: Type.Optional(Type.String({ description: "Text the file must contain" })),
+    }));
+  tool("move_file", "Move or rename a file or folder. Creates missing folders and never overwrites.",
+    Type.Object({ from: Type.String(), to: Type.String({ description: "Full new path, including the name" }) }));
+  tool("trash_file", "Send a file or folder to the Recycle Bin.",
+    Type.Object({ path: Type.String() }));
+
+  const element = (what: string) => Type.Optional(Type.Number({ description: what }));
+  tool("open_app", "Open an installed app, or bring it to the front, and see its window.",
+    Type.Object({ name: Type.String({ description: "The app's name, such as Discord" }) }));
+  tool("see_window", "See an app window: its text and numbered controls. Without a window, shows the current one or lists all open windows.",
+    Type.Object({
+      window: Type.Optional(Type.String({ description: "App name or part of the title" })),
+      find: Type.Optional(Type.String({ description: "Show only lines that contain this text" })),
+      picture: Type.Optional(Type.Boolean({ description: "Also attach a picture. Slow, so only when the text isn't enough" })),
+    }));
+  tool("click", "Click a numbered control in the current window, or a spot in its last picture.",
+    Type.Object({
+      element: element("Number from the latest look at the window"),
+      x: element("0 to 1000 across the picture, if there is no number"),
+      y: element("0 to 1000 down the picture"),
+      how: Type.Optional(Type.String({ description: "left (default), right or double" })),
+    }));
+  tool("type_text", "Type into a text box of the current window. This never sends it.",
+    Type.Object({
+      text: Type.String(),
+      element: element("Number of the text box; default is the selected one"),
+      replace: Type.Optional(Type.Boolean({ description: "Clear the box first" })),
+    }));
+  tool("press_keys", "Press one key or shortcut in the current window, such as enter, esc, tab or ctrl+k.",
+    Type.Object({ keys: Type.String(), times: Type.Optional(Type.Number()) }));
+  tool("scroll", "Scroll the current window.",
+    Type.Object({ direction: Type.String({ description: "up or down" }), element: element("Scroll the part with this control") }));
+}

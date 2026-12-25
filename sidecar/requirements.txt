@@ -1,0 +1,4 @@
+# The desktop app only needs requirements-desktop.txt. llama-cpp-python is for running
+# older models without llama-server, and may have to be compiled.
+-r requirements-desktop.txt
+llama-cpp-python>=0.3.0

@@ -1,0 +1,271 @@
+"""What the agent may do by itself, what needs the user's OK, and what is off limits.
+
+These rules keep honest mistakes and bad web pages from doing damage. They are not a
+sandbox: a command that the user approves runs with the user's full permissions.
+
+Levels:
+  ask     every change needs an OK
+  folder  file work inside the allowed folders is automatic; commands, deletes and
+          anything outside those folders need an OK, and so does each app it uses
+  full    nothing asks (default), not even sending messages, which is on purpose.
+          Only buying or paying in an app asks. File tools can look and read
+          in AppData, except where sign-ins are kept, but not change it. Other private
+          data stays closed to them, and Juno's own window can't be clicked. Commands can
+          reach anything the user can.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from agent_desktop import APP_TOOLS, Desktop, DesktopError
+
+LEVELS = ("ask", "folder", "full")
+HOME = Path.home()
+
+_PRIVATE_DIRS = {
+    ".ssh", ".aws", ".azure", ".gnupg", ".kube", ".docker", ".juno", ".claude",
+    ".pi", ".codex", ".password-store", "appdata", "$recycle.bin",
+    "system volume information",
+}
+_PRIVATE_FILE = re.compile(
+    r"^(\.env(\..*)?|.*\.(pem|key|pfx|p12|ppk|kdbx|jks|ovpn|rdp|wallet)|id_(rsa|dsa|ecdsa|ed25519).*"
+    r"|\.git-credentials|\.npmrc|\.pypirc|_?\.?netrc|credentials(\..*)?|secrets?(\..*)?|wallet\.dat"
+    r"|claude\.json|\.claude\.json)$",
+    re.IGNORECASE,
+)
+# Full access may look and read in AppData, on purpose, but not
+# where apps keep passwords, cookies and sign-ins. This goes by name, so it leans towards
+# blocking too much. Names in lower case.
+_SIGN_IN_DIRS = {
+    "local storage", "session storage", "indexeddb", "leveldb", "network", "sessions", "webstorage", "service worker", "domstore",
+    "protect", "credentials", "crypto", "vault", "tokenbroker", "identitycache", "oneauth", "systemcertificates",
+    "github cli", "gcloud", "filezilla", "tdata", "signal", "1password", "bitwarden", "keepass", "keepassxc",
+    "lastpass", "dashlane", "proton pass", "exodus", "electrum", "atomic", "ethereum",
+}
+_SIGN_IN_NAME = re.compile(
+    r"token(?!iz)|credential|passw|secret|cookie|log-?ins?\b|loginusers|(^|[^a-z])sessions?(\.|_|$)|bound sessions|sessionstore|session-state|sessionrestore|sessionid|accountstate|accounts?([^a-z]|info|$)|logininfo|loginfo|authdebug|vault|wallet|oauth|(^|[^a-z])auth([^a-z]|$)"
+    r"|^(local state|web data|account web data|key[34]\.db|cert\d+\.db|ssfn\d+|hosts\.yml|rclone\.conf|winscp\.ini)"
+    r"|\.(vscdb|ldb|kdbx?|cer|crt|der|p7b|jwt|asc|gpg)(\.|$)",
+    re.IGNORECASE,
+)
+_RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$", re.IGNORECASE)
+
+
+@dataclass
+class Context:
+    """The parts of a run that the rules depend on."""
+    folders: list[Path]
+    level: str = "full"
+    known_urls: set[str] = field(default_factory=set)
+    allowed: set[str] = field(default_factory=set)  # exact actions OK'd for this run
+    desktop: Desktop = field(default_factory=Desktop)
+    cleared: tuple | None = None  # the app action that was last let through
+
+
+@dataclass
+class Verdict:
+    decision: str  # "allow" | "ask" | "deny"
+    reason: str = ""
+    target: str = ""  # what the user sees: the command, path or address
+    input: dict = field(default_factory=dict)  # replaces the tool's own arguments
+    key: str = ""  # what "allow for this task" covers; the exact action unless set
+    clears: tuple | None = None
+
+
+class PathError(ValueError):
+    pass
+
+
+def resolve(raw: object, base: Path) -> Path:
+    """Turn what the model wrote into one real path, following links."""
+    text = str(raw or "").strip().strip('"').removeprefix("@")
+    if "\0" in text:
+        raise PathError("That path isn't valid.")
+    git_style = re.match(r"^/([a-zA-Z])(/.*)?$", text)
+    if git_style:
+        text = f"{git_style[1]}:{git_style[2] or '/'}"
+    if text.replace("/", "\\").startswith("\\\\"):
+        raise PathError("Network and device paths are off limits.")
+    if text == "~" or text.startswith(("~/", "~\\")):
+        text = str(HOME) + text[1:]
+    path = Path(text) if text else base
+    if re.match(r"^[a-zA-Z]:(?![\\/])", text):
+        raise PathError("Use a full path, such as C:\\folder\\file.txt.")
+    if not path.is_absolute():
+        path = base / path
+    path = Path(os.path.realpath(path))
+    if str(path).startswith("\\\\"):
+        raise PathError("Network and device paths are off limits.")
+    for part in path.parts[1:]:
+        if ":" in part or _RESERVED.match(part) or part != part.rstrip(". "):
+            raise PathError("That file name isn't allowed.")
+    return path
+
+
+def _holds_sign_ins(path: Path) -> bool:
+    """For AppData: whether passwords, cookies or sign-ins are probably kept here."""
+    parts = [p.lower() for p in path.parts]
+    inside = parts[parts.index("appdata") + 1:]
+    return (any(p in _SIGN_IN_DIRS or _SIGN_IN_NAME.search(p) for p in inside)
+            # Claude's settings hold its sign-in and other services' keys.
+            or path.name.lower().endswith("config.json") and any(p.startswith("claude") for p in inside))
+
+
+def is_private(path: Path, open_appdata: bool = False) -> bool:
+    if _PRIVATE_FILE.match(path.name):
+        return True
+    private = {p.lower() for p in path.parts} & _PRIVATE_DIRS
+    if open_appdata and private == {"appdata"}:
+        return _holds_sign_ins(path)
+    return bool(private)
+
+
+def _system_dirs() -> list[Path]:
+    names = ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData")
+    return [Path(os.path.realpath(os.environ[n])) for n in names if os.environ.get(n)]
+
+
+def _inside(path: Path, folders: list[Path]) -> bool:
+    return any(path == f or path.is_relative_to(f) for f in folders)
+
+
+def check_folder(raw: str) -> Path:
+    """Validate a folder the user wants the agent to work in."""
+    path = resolve(raw, HOME)
+    if not path.is_dir():
+        raise PathError("That folder doesn't exist.")
+    if path == Path(path.anchor) or path == HOME or path in HOME.parents:
+        raise PathError("Choose a folder inside this one, so the agent can't reach everything.")
+    if is_private(path) or _inside(path, _system_dirs()):
+        raise PathError("That folder holds system files or private data. Choose another.")
+    return path
+
+
+def _check_path(ctx: Context, tool: str, path: Path, change: bool) -> tuple[str, str]:
+    if is_private(path, open_appdata=ctx.level == "full" and not change):
+        if change and ctx.level == "full" and not is_private(path, open_appdata=True):
+            return "deny", "Files in AppData can be read, but not changed."
+        return "deny", "This location holds private or app data and is off limits."
+    if change and _inside(path, _system_dirs()):
+        return "deny", "Windows and installed programs are off limits."
+    if ctx.level == "full":
+        return "allow", ""
+    if not _inside(path, ctx.folders):
+        return "ask", "Outside the folders you gave the agent."
+    if change and ".git" in (p.lower() for p in path.parts):
+        return "ask", "Changes a project's Git internals."
+    if change and ctx.level == "ask":
+        return "ask", "You chose to approve every change."
+    return "allow", ""
+
+
+def _homepage(url: str) -> bool:
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return (parts.path in ("", "/") and not parts.query and not parts.fragment
+            and not parts.username and host.count(".") <= 2 and len(host) <= 40)
+
+
+def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
+    base = ctx.folders[0]
+    if tool in ("read", "list_files", "find_files"):
+        path = resolve(args.get("path"), base)
+        decision, reason = _check_path(ctx, tool, path, change=False)
+        return Verdict(decision, reason, str(path), {"path": str(path)})
+
+    if tool in ("write", "edit"):
+        if not args.get("path"):
+            return Verdict("deny", "A file path is needed.")
+        path = resolve(args["path"], base)
+        decision, reason = _check_path(ctx, tool, path, change=True)
+        return Verdict(decision, reason, str(path), {"path": str(path)})
+
+    if tool == "move_file":
+        if not args.get("from") or not args.get("to"):
+            return Verdict("deny", "Both paths are needed.")
+        source, target = resolve(args["from"], base), resolve(args["to"], base)
+        checks = [_check_path(ctx, tool, p, change=True) for p in (source, target)]
+        worst = next((c for want in ("deny", "ask") for c in checks if c[0] == want), checks[0])
+        if source in ctx.folders:
+            worst = ("deny", "The working folder itself can't be moved.")
+        return Verdict(worst[0], worst[1], f"{source}  →  {target}",
+                       {"from": str(source), "to": str(target)})
+
+    if tool == "trash_file":
+        if not args.get("path"):
+            return Verdict("deny", "A path is needed.")
+        path = resolve(args["path"], base)
+        decision, reason = _check_path(ctx, tool, path, change=True)
+        if path in ctx.folders or any(f.is_relative_to(path) for f in ctx.folders):
+            decision, reason = "deny", "The working folder itself can't be deleted."
+        elif decision == "allow" and ctx.level != "full":
+            decision, reason = "ask", "Deletes need your OK."
+        return Verdict(decision, reason, str(path), {"path": str(path)})
+
+    if tool == "web_search":
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return Verdict("deny", "A search query is needed.")
+        if len(query) > 200:
+            return Verdict("deny", "Use a shorter search query.")
+        return Verdict("allow", "", query)
+
+    if tool == "web_fetch":
+        url = str(args.get("url", "")).strip()
+        if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
+            return Verdict("deny", "Only http and https addresses work.")
+        # A made-up address can carry private text out, so only known ones are automatic.
+        if ctx.level == "full" or url.rstrip("/") in ctx.known_urls or _homepage(url):
+            return Verdict("allow", "", url)
+        return Verdict("ask", "This address didn't come from you, a search or a page it read.", url)
+
+    if tool == "powershell":
+        command = str(args.get("command", ""))
+        if not command.strip():
+            return Verdict("deny", "A command is needed.")
+        if ctx.level != "full":
+            return Verdict("ask", "Commands run with your full access to this PC.", command)
+        return Verdict("allow", "", command)
+
+    if tool in APP_TOOLS:
+        return _judge_app(ctx, tool, args)
+
+    return Verdict("deny", f"The tool {tool} isn't available.")
+
+
+def _judge_app(ctx: Context, tool: str, args: dict) -> Verdict:
+    try:
+        plan = ctx.desktop.plan(tool, args)
+    except DesktopError:
+        # Nothing to judge, such as an outdated number. The tool explains it to the agent
+        # and can't act, because nothing was cleared.
+        return Verdict("allow")
+    verdict = Verdict("allow", "", plan.summary, clears=plan.key)
+    if plan.blocked:
+        verdict.decision, verdict.reason = "deny", plan.blocked
+    elif plan.spends:
+        verdict.decision, verdict.reason = "ask", "This could cost money. Check what it is and how much."
+    elif plan.sends and ctx.level != "full":
+        verdict.decision, verdict.reason = "ask", "Check who it goes to and what it says. This can't be undone."
+    elif ctx.level == "ask" and plan.changes:
+        verdict.decision, verdict.reason = "ask", "You chose to approve every change."
+    elif ctx.level != "full" and plan.app:
+        verdict.decision, verdict.reason = "ask", "The agent can see and use this app if you agree."
+        verdict.key, verdict.target = f"app\n{plan.app}", f"{plan.app}: {plan.summary}"
+    return verdict
+
+
+def judge(ctx: Context, tool: str, args: dict) -> Verdict:
+    try:
+        verdict = _judge(ctx, tool, args if isinstance(args, dict) else {})
+    except (PathError, ValueError, OSError) as exc:
+        return Verdict("deny", str(exc) or "That isn't valid.")
+    verdict.key = verdict.key or f"{tool}\n{verdict.target}"
+    if verdict.decision == "ask" and verdict.key in ctx.allowed:
+        verdict.decision = "allow"
+    return verdict

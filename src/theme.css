@@ -1,0 +1,196 @@
+/* Juno's look: bone paper, black ink, thin chart lines, one red. Dark mode below swaps the
+   same names, so components never need to know which one is on. */
+@theme {
+  --color-paper: #edeae1;
+  --color-sheet: #f7f5f0;
+  --color-shade: #e1ddd2;
+  --color-ink: #161513;
+  --color-ink-2: #46433d;
+  --color-ink-3: #645f57;
+  --color-rule: #bcb7ac;
+  --color-red: #c8201a;
+  --color-red-deep: #9d1510;
+  /* Blocks that stay dark in both modes: code and the user's own messages. */
+  --color-slab: #161513;
+  --color-slab-2: #46433d;
+  --color-on-slab: #edeae1;
+  --color-scrim: rgb(22 21 19 / .42);
+  --font-sans: "Archivo Variable", system-ui, sans-serif;
+  --font-serif: "Instrument Serif", Georgia, serif;
+  --font-mono: "IBM Plex Mono", Consolas, monospace;
+  --ease-orbit: cubic-bezier(0.2, 0.75, 0.2, 1);
+}
+
+@layer base {
+  /* The night side. Red gets lighter to stay readable, and text on it turns dark. */
+  :root[data-theme="dark"] {
+    --color-paper: #151412;
+    --color-sheet: #1f1d1a;
+    --color-shade: #2a2824;
+    --color-ink: #ebe7dd;
+    --color-ink-2: #bfb9ad;
+    --color-ink-3: #979084;
+    --color-rule: #413d37;
+    --color-red: #ee5447;
+    --color-red-deep: #f7796d;
+    --color-slab: #2a2824;
+    --color-slab-2: #413d37;
+    --color-on-slab: #ebe7dd;
+    --color-scrim: rgb(0 0 0 / .6);
+    color-scheme: dark;
+  }
+  :root {
+    font-family: var(--font-sans);
+    line-height: 1.5;
+    color-scheme: light;
+    color: var(--color-ink);
+    background: var(--color-paper);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+  html, body, #root { height: 100%; margin: 0; }
+  body { overflow: hidden; }
+  ::selection { background: var(--color-red); color: var(--color-sheet); }
+  * { scrollbar-width: thin; scrollbar-color: var(--color-rule) transparent; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--color-red); outline-offset: 2px; }
+  textarea:focus-visible, input:focus-visible { outline: none; }
+}
+
+/* Cotton paper, made by scripts/make-paper.py. The size keeps one image pixel on one screen
+   pixel at 100% scaling, because enlarging it is what makes paper look blurry. */
+.paper { background: url("./assets/paper.webp") 0 0 / 1024px 1024px var(--color-paper); }
+[data-theme="dark"] .paper { background-image: url("./assets/paper-dark.webp"); }
+
+@utility wide { font-stretch: 125%; font-weight: 800; letter-spacing: -0.01em; }
+@utility note { font-family: var(--font-mono); font-size: 11px; line-height: 1.45; color: var(--color-ink-3); }
+@utility field {
+  border: 1px solid var(--color-rule); background: var(--color-sheet); color: var(--color-ink);
+  &:focus { border-color: var(--color-ink); }
+  &::placeholder { color: var(--color-ink-3); }
+}
+@utility btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px;
+  padding: 0 16px; font-size: 13px; font-weight: 600; color: var(--color-sheet);
+  background: var(--color-ink); border: 1px solid var(--color-ink); transition: background-color .15s, color .15s;
+  &:hover:not(:disabled) { background: var(--color-red); border-color: var(--color-red); }
+  &:active:not(:disabled) { transform: translateY(1px); }
+  &:disabled { opacity: .35; }
+}
+@utility btn-line {
+  color: var(--color-ink); background: transparent; border-color: var(--color-ink-3);
+  &:hover:not(:disabled) { color: var(--color-sheet); background: var(--color-ink); border-color: var(--color-ink); }
+}
+@utility icon-btn {
+  display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; flex-shrink: 0;
+  color: var(--color-ink-2); transition: color .15s, background-color .15s;
+  &:hover:not(:disabled) { color: var(--color-ink); background: var(--color-shade); }
+  &:disabled { opacity: .35; }
+}
+
+/* ── Motion ─────────────────────────────────────────────────────────
+   Loops only move whole layers (transform/opacity), so the graphics card slides
+   finished pictures around instead of redrawing. They stop when the window is
+   in the background: App sets data-still on the root. */
+[data-still] :is(.moon, .task-orbit, .orbiter i, .beacon, .mascot, .mascot-spin),
+[data-still] .beacon::after { animation-play-state: paused !important; }
+
+@keyframes turn { to { transform: rotate(360deg); } }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes stamp { 0% { opacity: 0; transform: scale(1.5) rotate(-8deg); } 60% { opacity: 1; transform: scale(.94); } }
+@keyframes ping { from { opacity: .7; transform: scale(.6); } to { opacity: 0; transform: scale(2.4); } }
+@keyframes wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0 0 0 0); } }
+
+.rise { animation: rise .45s var(--ease-orbit) both; }
+.fade { animation: fade .5s ease both; }
+.wipe { animation: wipe .7s var(--ease-orbit) both; }
+.stamp { animation: stamp .4s var(--ease-orbit) both; }
+.draw { stroke-dasharray: 1; animation: draw 1.6s var(--ease-orbit) both; }
+
+
+/* Small orbit used wherever something is working. */
+.orbiter { position: relative; display: inline-block; width: 16px; height: 16px; flex-shrink: 0; }
+.orbiter::before { content: ""; position: absolute; inset: 5px; border-radius: 50%; background: var(--color-ink); }
+.orbiter i { position: absolute; inset: 0; border: 1px solid var(--color-rule); border-radius: 50%; animation: turn 1.4s linear infinite; }
+.orbiter i::after { content: ""; position: absolute; top: -2.5px; left: 50%; width: 5px; height: 5px; margin-left: -2.5px; border-radius: 50%; background: var(--color-red); }
+
+/* How loud the mic hears you. */
+.voice-level { display: inline-flex; align-items: center; gap: 2px; height: 16px; flex-shrink: 0; }
+.voice-level i { width: 3px; height: 100%; background: var(--color-red); transform: scaleY(max(.15, calc(var(--level) * var(--part, 1)))); transition: transform .09s linear; }
+.voice-level i:is(:first-child, :last-child) { --part: .45; }
+.voice-level i:is(:nth-child(2), :nth-child(4)) { --part: .75; }
+
+.beacon { position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-red); flex-shrink: 0; }
+.beacon::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--color-red); animation: ping 1.8s ease-out infinite; }
+
+/* ── The chart on the home screen ─────────────────────────────────── */
+.chart { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.chart > * { position: absolute; }
+@keyframes orbit { from { transform: rotate(0deg) translateY(var(--r)); } to { transform: rotate(360deg) translateY(var(--r)); } }
+.moon { border-radius: 50%; background: var(--color-ink); box-shadow: 0 0 0 4px var(--color-paper); will-change: transform; animation: orbit linear infinite; }
+.craft { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--color-red); will-change: transform; }
+
+/* ── Tasks circling Juno on the agent page ────────────────────────────
+   One turning angle is shared by every circle. Each adds its own place on the ring and
+   turns itself back by the same amount, so the words stay upright. */
+@property --spin { syntax: "<angle>"; inherits: true; initial-value: 0deg; }
+@property --at { syntax: "<angle>"; inherits: false; initial-value: 0deg; }
+@keyframes spin-angle { to { --spin: 360deg; } }
+.task-orbit { --pace: 1; position: relative; aspect-ratio: 1; container-type: inline-size; animation: spin-angle 60s linear infinite; }
+.task-orbit:has(.task-moon:hover, .task-moon:focus-visible) { --pace: 0; }
+.task-orbit > * { --size: clamp(62px, 23cqw, 96px); --r: calc(50cqw - var(--size) / 2 - 3px); }
+.task-ring { r: var(--r); fill: none; stroke: var(--color-ink-3); stroke-dasharray: 2 6; }
+.task-core { position: absolute; inset: 0; margin: auto; width: calc(2 * var(--r) - var(--size) - 12px); height: fit-content; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.task-moon {
+  position: absolute; left: calc(50% - var(--size) / 2); top: calc(50% - var(--size) / 2); width: var(--size); height: var(--size); border-radius: 50%;
+  transform: rotate(calc(var(--at) + var(--spin))) translateY(calc(-1 * var(--r))) rotate(calc(-1 * (var(--at) + var(--spin))));
+  transition: --at .8s var(--ease-orbit);
+}
+.task-disc {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; width: 100%; height: 100%; padding: 0 7px;
+  border-width: 1.5px; border-radius: 50%; box-shadow: 0 0 0 5px var(--color-paper); font-size: clamp(11px, 3.4cqw, 14px); line-height: 1.2; font-weight: 600;
+  transition: background-color .2s, border-color .2s, color .2s, box-shadow .15s;
+}
+.task-moon:hover .task-disc { box-shadow: 0 0 0 3px var(--color-paper), 0 0 0 5px var(--color-red); }
+
+/* ── Wordmark glitch (JUNO / HERETIC) ─────────────────────────────── */
+.logo { position: relative; display: grid; place-items: center; }
+.logo > * { grid-area: 1 / 1; }
+.logo-copy { opacity: 0; color: var(--color-red); pointer-events: none; }
+@keyframes slip-a { 0%, 100% { transform: none; clip-path: inset(0 0 70% 0); } 30% { transform: translateX(-9px); clip-path: inset(12% 0 60% 0); } 65% { transform: translateX(7px); clip-path: inset(58% 0 14% 0); } }
+@keyframes slip-b { 0%, 100% { transform: none; clip-path: inset(70% 0 0 0); } 30% { transform: translateX(10px); clip-path: inset(48% 0 26% 0); } 65% { transform: translateX(-6px); clip-path: inset(8% 0 74% 0); } }
+.logo-jolt .logo-copy { opacity: .9; animation: slip-a .3s steps(3, end) 2 both; }
+.logo-jolt .logo-main { animation: slip-b .3s steps(3, end) 2 both; }
+
+/* ── Written answers ──────────────────────────────────────────────── */
+.markdown { font-size: 15px; line-height: 1.65; overflow-wrap: anywhere; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p, .markdown ul, .markdown ol, .markdown blockquote { margin: .7em 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4 { margin: 1.2em 0 .45em; font-weight: 700; line-height: 1.25; }
+.markdown h1 { font-size: 1.35em; }
+.markdown h2 { font-size: 1.2em; }
+.markdown h3 { font-size: 1.08em; }
+.markdown ul { list-style: disc; padding-left: 1.3em; }
+.markdown ol { list-style: decimal; padding-left: 1.5em; }
+.markdown li { margin: .3em 0; }
+.markdown li::marker { color: var(--color-red); }
+.markdown blockquote { padding-left: 1em; border-left: 1px solid var(--color-ink); color: var(--color-ink-2); font-family: var(--font-serif); font-style: italic; font-size: 1.12em; }
+.markdown pre { margin: .9em 0; padding: .9em 1em; background: var(--color-slab); color: var(--color-on-slab); overflow-x: auto; }
+.markdown code { font-family: var(--font-mono); font-size: .86em; background: var(--color-shade); padding: .1em .35em; }
+.markdown pre code { background: none; padding: 0; }
+.markdown a { color: var(--link, var(--color-red-deep)); text-decoration: underline; text-underline-offset: 2px; }
+.markdown hr { margin: 1.3em 0; border: 0; border-top: 1px solid var(--color-rule); }
+.markdown table { display: block; overflow-x: auto; margin: .9em 0; border-collapse: collapse; }
+.markdown th, .markdown td { overflow-wrap: break-word; }
+.markdown th { white-space: nowrap; }
+.markdown th, .markdown td { border-bottom: 1px solid var(--color-rule); padding: .4em .9em .4em 0; text-align: left; font-variant-numeric: tabular-nums; }
+.markdown th { border-bottom-color: var(--color-ink); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}

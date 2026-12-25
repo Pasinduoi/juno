@@ -1,0 +1,20 @@
+# Built or downloaded again on each PC
+node_modules/
+.venv/
+__pycache__/
+build/
+dist/
+src-tauri/target/
+src-tauri/gen/
+src-tauri/binaries/
+models/
+*.gguf
+*.onnx
+*.tsbuildinfo
+
+# Only for this PC
+.claude/
+backups/
+scripts/model-path.local.bat
+*.log
+.env*

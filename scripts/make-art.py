@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Draw Juno's artwork: the engraved Jupiter and the app icon.
+
+The paper background comes from make-paper.py.
+
+    python scripts/make-art.py
+    npx tauri icon build/app-icon.png
+"""
+
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+ROOT = Path(__file__).resolve().parent.parent
+INK, RED, PAPER, LIGHT = (22, 21, 19), (200, 32, 26), (233, 230, 223), (243, 241, 236)
+
+
+def noise(u, v, seed, octaves=4):
+    """Smooth, repeatable noise built from sine waves."""
+    r, total, weight = np.random.default_rng(seed), 0, 1.0
+    for i in range(octaves):
+        a, b, c, d = r.uniform(1, 2.6, 2).tolist() + r.uniform(0, 6.28, 2).tolist()
+        total = total + weight * np.sin(u * a * 2**i + c + 1.7 * np.sin(v * b * 2**i + d))
+        weight *= 0.55
+    return total / 2
+
+
+def jupiter(size: int, lines: int) -> Image.Image:
+    s = size * 2  # drawn at double size, then smoothed down
+    y, x = np.mgrid[0:s, 0:s] / (s - 1) * 2 - 1
+    x, y = x / 0.985, y / 0.985
+    tilt = np.radians(-9)
+    x, y = x * np.cos(tilt) - y * np.sin(tilt), x * np.sin(tilt) + y * np.cos(tilt)
+    y = y / 0.94  # Jupiter spins so fast that it bulges
+    r2 = x**2 + y**2
+    z = np.sqrt(np.clip(1 - r2, 0, 1))
+    lat = np.arcsin(np.clip(y * np.cos(0.12) + z * np.sin(0.12), -1, 1))
+    lon = np.arctan2(x, z)
+
+    swirl = 0.035 * noise(lon * 5, lat * 9, 3) * (0.4 + np.cos(lat) ** 2)
+    band_lat = lat + swirl
+    # Dark belts at roughly their real latitudes (south is down).
+    belts = sum(a * np.exp(-(((band_lat - np.radians(c)) / np.radians(w)) ** 2)) for c, w, a in (
+        (-13, 5.5, .85), (-28, 2.6, .4), (-40, 3, .35), (-54, 5, .4), (14, 7, .75), (30, 2.6, .45), (42, 3, .35), (58, 6, .5)))
+    texture = 0.16 * noise(lon * 9, lat * 30, 8, 5)
+
+    spot_x, spot_y = (lon + 0.28) / 0.21, (lat - np.radians(23)) / 0.1
+    spot = np.sqrt(spot_x**2 + spot_y**2)
+    collar = np.exp(-(((spot - 1.25) / 0.2) ** 2))
+    belts = belts * (1 - np.exp(-((spot / 1.45) ** 4))) + 0.3 * collar
+
+    light = np.clip(-0.62 * x - 0.38 * y + 0.72 * z, 0, 1)
+    dark = np.clip(1.12 - 1.05 * light**0.8, 0, 1)
+    tone = np.clip(0.10 + 0.52 * belts + texture + 0.95 * dark**1.5, 0.02, 0.985)
+
+    # Engraving: every line follows a latitude and swells where the tone is darker.
+    phase = np.abs(((band_lat + 0.012 * noise(lon * 14, lat * 20, 5)) / np.pi * lines) % 1 - 0.5) * 2
+    ink = phase < tone
+    ink |= (np.abs(r2 - 0.995) < 0.006)
+    inside = r2 <= 1
+    in_spot = (spot < 1) & inside
+    rings = np.abs((spot * 7 + 0.5 * np.arctan2(spot_y, spot_x) / np.pi) % 1 - 0.5) * 2
+    red = in_spot & (rings < np.clip(0.55 + 0.5 * dark, 0, 0.95))
+
+    out = np.zeros((s, s, 4), np.uint8)
+    out[inside] = (*LIGHT, 255)  # solid, so orbits can pass behind
+    out[ink & inside & ~in_spot] = (*INK, 255)
+    out[red] = (*RED, 255)
+    out[..., :3][out[..., 3] == 0] = INK
+    return Image.fromarray(out).resize((size, size), Image.LANCZOS)
+
+
+def icon(size=1024) -> Image.Image:
+    s = size * 2
+    img = Image.new("RGBA", (s, s))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([40, 40, s - 40, s - 40], radius=int(s * 0.2), fill=(*PAPER, 255))
+    planet = jupiter(int(s * 0.56), 15)
+    c = s // 2
+
+    # Juno's long orbit passes behind the planet on one side and in front on the other.
+    orbit = Image.new("RGBA", (s, s))
+    d = ImageDraw.Draw(orbit)
+    a, b, w = s * 0.455, s * 0.15, int(s * 0.027)
+    d.ellipse([c - a, c - b, c + a, c + b], outline=(*RED, 255), width=w)
+    back, front = orbit.copy(), orbit.copy()
+    ImageDraw.Draw(back).rectangle([0, c, s, s], fill=(0, 0, 0, 0))
+    ImageDraw.Draw(front).rectangle([0, 0, s, c - 1], fill=(0, 0, 0, 0))
+    turn = lambda im: im.rotate(38, Image.BICUBIC)
+    img.alpha_composite(turn(back))
+    img.alpha_composite(planet, (c - planet.width // 2, c - planet.height // 2))
+    img.alpha_composite(turn(front))
+    t = np.radians(38)
+    px, py, r = c + a * np.cos(t), c - a * np.sin(t), s * 0.055
+    ImageDraw.Draw(img).ellipse([px - r, py - r, px + r, py + r], fill=(*INK, 255))
+    return img.resize((size, size), Image.LANCZOS)
+
+
+if __name__ == "__main__":
+    assets = ROOT / "src" / "assets"
+    assets.mkdir(parents=True, exist_ok=True)
+    (ROOT / "build").mkdir(exist_ok=True)
+    jupiter(760, 46).save(assets / "jupiter.webp", quality=88, method=6)
+    icon().save(ROOT / "build" / "app-icon.png")
+    print("Wrote jupiter.webp and app-icon.png")
