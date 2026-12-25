@@ -1,6 +1,7 @@
 """Tests voice.py without Juno, a microphone or any sound. About a minute.
 
-    env/Scripts/python.exe test_voice.py [--mic]     --mic also opens the real mic for 2 s
+    env/Scripts/python.exe test_voice.py [--mic] [--no-card]
+    --mic also opens the real mic for 2 s, --no-card tests reading aloud on the processor
 """
 import ctypes, json, os, queue, subprocess, sys, threading, time
 from pathlib import Path
@@ -76,16 +77,22 @@ check("only the first sentence is split at its commas",
 check("code, links and marks are not spoken",
       v.speakable("## **Hi** [docs](http://x.y) see https://a.b/c `x` | y 😀") == "Hi docs see a link x y"
       and v.speakable("```py\nprint(1)\n```") == "")
+check("laughs stay, other tags go", v.speakable("<laugh> Well, <b>that</b> is <sigh> it. 3 < 5") == "<laugh> Well, that is <sigh> it. 3 < 5")
+long = "word " * 200 + "end."
+check("an endless sentence is cut", all(len(x) <= v.LONGEST_PIECE for x in v._short(long)) and "".join(v._short(long)).replace(" ", "") == long.replace(" ", ""))
+rate = 1000; tone = np.concatenate([np.zeros(500), np.ones(1000), np.zeros(700)]).astype(np.float32)
+check("silence around a sentence is trimmed", len(v._trim(tone, rate)) in range(1255, 1265) and not len(v._trim(np.zeros(99), rate)))
 got = "".join(v.speakable(s) + "|" for s in v._sentences(iter(["Here is the code you want.\n```py\nx = 1. \ny = 2\n", "```\nThat is all of it."])))
 check("a code block split across pieces stays silent", "x =" not in got and "y =" not in got and "That is all" in got, got)
 
 # ---- speech in, using the built-in voice as the speaker ----
-t = time.monotonic(); voice = v.Voice(on_event, silent=True); voice._load_ears()
+t = time.monotonic(); NO_CARD = "--no-card" in sys.argv
+voice = v.Voice(on_event, silent=True, card=not NO_CARD); voice._load_ears()
 print(f"     speech to text loaded in {time.monotonic() - t:.1f}s, memory {memory()[0]} MB")
 t = time.monotonic(); voice._load_mouth()
-print(f"     voice loaded in {time.monotonic() - t:.1f}s, memory {memory()[0]} MB")
+print(f"     voice loaded in {time.monotonic() - t:.1f}s on the {'graphics card' if voice._card else 'processor'}, memory {memory()[0]} MB")
 LINE = "What is the weather like in London, and should I take an umbrella?"
-raw, rate = voice._kokoro.create(LINE, voice="bm_george", lang="en-gb")
+raw, rate = voice._mouth.create(LINE, "M1", 1.0, True)
 n = int(len(raw) * v.RATE / rate)
 speech = np.interp(np.linspace(0, len(raw), n, endpoint=False), np.arange(len(raw)), raw).astype(np.float32)
 hiss = lambda secs: (np.random.default_rng(1).normal(0, .002, int(secs * v.RATE))).astype(np.float32)
@@ -133,15 +140,32 @@ check("a streamed answer is read aloud", names() == ["speaking", "idle"], f"firs
 reset(); voice.say("This is a long sentence that goes on for quite a while, so there is time to interrupt it. And another."); wait("speaking")
 time.sleep(.4); t = time.monotonic(); voice.hush(); wait("idle", 5); d = time.monotonic() - t
 check("hush goes quiet within 0.2s", d < .2, f"{d:.2f}s")
+def heard(words):
+    audio, rate = voice._create(words)
+    n = int(len(audio) * v.RATE / rate)
+    return voice._transcribe(np.interp(np.linspace(0, len(audio), n, endpoint=False), np.arange(len(audio)), audio).astype(np.float32))
+said = heard("I saved Shopping.txt in your Juno folder, with 12 things to buy.")
+check("the words come out right", all(w in said.lower() for w in ("shopping", "folder", "12", "buy")), said)
+said = heard("<laugh> You wrote milk three times.")
+check("a laugh isn't read as a word", "milk" in said.lower() and "laugh" not in said.lower(), said)
+t = time.monotonic(); audio, rate = voice._create("The shopping list is in your Juno folder with milk, eggs and bread in it."); d = time.monotonic() - t
+check("a sentence is ready well before it has been spoken", d < len(audio) / rate, f"{d:.2f}s for {len(audio) / rate:.1f}s of speech")
+if (voice._models / "kokoro").is_dir():
+    voice.voice = "bf_emma"; said = heard("This is the other voice. <laugh>")
+    check("switching to a Kokoro voice works", "other voice" in said.lower(), said)
+    voice.voice = "F4"
+if voice._card:
+    voice._load_mouth().create = None  # as when the card is full
+    said = heard("Still here."); check("goes on with the processor when the card fails", "still" in said.lower() and not voice._card, said)
 now, peak = memory()
-check("memory with both loaded is under 1.5 GB", peak < 1536, f"{now} MB now, {peak} MB at most")
+check("memory with everything loaded is under 2 GB", peak < 2048, f"{now} MB now, {peak} MB at most")
 if "--mic" in sys.argv:
     reset(); voice.start(); ok = wait("listening", 5); time.sleep(2); voice.cancel(); wait("idle", 5)
     check("the real microphone opens and closes", ok and names() == ["listening", "idle"], str(names()))
 voice.close()
 
 # ---- as Juno runs it ----
-p = subprocess.Popen([sys.executable, str(HERE / "voice.py"), "--serve", "--silent"], stdin=subprocess.PIPE,
+p = subprocess.Popen([sys.executable, str(HERE / "voice.py"), "--serve", "--silent", *["--no-card"][:NO_CARD]], stdin=subprocess.PIPE,
                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
 lines = queue.Queue()
 threading.Thread(target=lambda: [lines.put(l) for l in p.stdout], daemon=True).start()
@@ -163,7 +187,7 @@ for piece in ("It is café ", "weather today. ", "Bring a coat."):
 order(do="say_end")
 check("serve: reads streamed pieces", until("idle") == ["speaking", "idle"])
 order(do="say", text="First sentence of a long answer that keeps going. "); until("speaking")
-order(do="hush"); a = until("idle", 5); order(do="say", text="This must not be spoken. "); order(do="say_end")
+order(do="set", voice="M2", speed=1.2); order(do="hush"); a = until("idle", 5); order(do="say", text="This must not be spoken. "); order(do="say_end")
 time.sleep(1.5); check("serve: hush drops the rest of that answer", a == ["idle"] and lines.empty())
 p.stdin.write("not json\n"); order(do="nonsense"); order(do="say", text="Still working fine."); order(do="say_end")
 check("serve: survives bad lines", until("idle") == ["speaking", "idle"])

@@ -2,18 +2,23 @@
 
 As a program, which is how Juno runs it (one JSON object per line, UTF-8):
 
-    python voice.py --serve [--models DIR] [--voice bf_emma] [--threads 4]
+    python voice.py --serve [--models DIR] [--voice F4] [--threads 4]
 
     in:  {"do":"start"} {"do":"stop"} {"do":"cancel"} {"do":"hush"} {"do":"close"}
          {"do":"say","text":"..."} for each piece as it is written, then {"do":"say_end"}
+         {"do":"set","voice":"F4","speed":1.05} from the next answer on
     out: {"event":"ready"|"listening"|"transcribing"|"nothing_heard"|"speaking"|"idle"}
          {"event":"level","value":0.4} {"event":"text","text":"..."} {"event":"error","message":"..."}
 
 It exits when stdin closes. Notes for debugging go to stderr, never to stdout, and
 never include what was said. The mic is open only while listening, and sound is
-kept in memory only. Everything runs on the processor: the model fills the
-graphics card. Nothing is downloaded; DIR (default: models, next to this file)
-must hold whisper/ and kokoro/.
+kept in memory only. Nothing is downloaded; DIR (default: models, next to this
+file) must hold whisper/ and supertonic/ or kokoro/.
+
+Listening runs on the processor. Reading aloud runs on an NVIDIA card (about 0.5 GB)
+when NVIDIA's files are here, which Unsloth Desktop brings, and else on the processor.
+Voices F1-F5 and M1-M5 are Supertonic 3, which can also <laugh>, <sigh> and <breath>;
+names like bf_emma are Kokoro.
 """
 from __future__ import annotations
 
@@ -25,6 +30,7 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -38,6 +44,11 @@ LONGEST = 60.0
 LEVEL_EVERY = 1 / 15   # seconds between level events
 SPEECH = 0.5          # detector probability that counts as speech
 LEAST_SPEECH = 0.25   # seconds; Whisper invents words from clips with less
+SPEED = 1.05
+LONGEST_PIECE = 260    # characters prepared at once
+QUIET_BEFORE, QUIET_AFTER = .04, .22   # seconds of silence kept around a sentence
+SOUNDS = r"<(?:laugh|sigh|breath)>"
+CUDA_FILES = [Path.home() / ".unsloth/studio/unsloth_studio/Lib/site-packages/torch/lib"]
 
 
 def _without_code(tokens: Iterable[str]) -> Iterable[str]:
@@ -81,10 +92,101 @@ def speakable(text: str) -> str:
     text = re.sub(r"https?://\S+", "a link", text)
     text = re.sub(r"^[\s|:\-]+$", "", text, flags=re.M)      # table rules
     text = re.sub(r"^\s*(#+|[-*+>]|\d+[.)])\s+", "", text, flags=re.M)
+    text = re.sub(r"</?(?!(?:laugh|sigh|breath)>)[a-zA-Z][^<>\n]{0,80}>", " ", text)
     text = re.sub(r"[*_`#|~]", "", text)
     text = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]", "", text)
     text = re.sub(r"\s+", " ", text).strip()
     return text if re.search(r"\w", text) else ""
+
+
+def _short(sentence: str) -> Iterable[str]:
+    """Cut an endless sentence at a comma or a space."""
+    while len(sentence) > LONGEST_PIECE:
+        part = sentence[:LONGEST_PIECE]
+        cut = max(part.rfind(m) for m in (", ", "; ", ": "))
+        cut = cut + 1 if cut > 60 else part.rfind(" ") if " " in part else LONGEST_PIECE
+        yield sentence[:cut]
+        sentence = sentence[cut:].strip()
+    yield sentence
+
+
+def _trim(audio: np.ndarray, rate: int) -> np.ndarray:
+    """Drop most of the silence around a sentence, so the next one follows naturally."""
+    heard = np.flatnonzero(np.abs(audio) > .004)
+    if not len(heard):
+        return audio[:0]
+    return audio[max(0, heard[0] - int(QUIET_BEFORE * rate)):heard[-1] + int(QUIET_AFTER * rate)]
+
+
+def _cuda_folder() -> Path | None:
+    """Where NVIDIA's files are, if the graphics card can be used."""
+    import onnxruntime as ort
+    if "CUDAExecutionProvider" not in ort.get_available_providers():
+        return None
+    return next((f for f in CUDA_FILES if (f / "cudnn64_9.dll").is_file() and (f / "cublasLt64_13.dll").is_file()), None)
+
+
+class _Kokoro:
+    def __init__(self, folder: Path, session):
+        from kokoro_onnx import Kokoro
+        self._model = Kokoro.from_session(session(folder / "kokoro-v1.0.onnx"), str(folder / "voices-v1.0.bin"))
+
+    def create(self, words, voice, speed, fast):
+        words = re.sub(SOUNDS, " ", words)
+        if not re.search(r"\w", words):
+            return np.zeros(0, np.float32), RATE
+        return self._model.create(words, voice=voice, speed=speed, lang="en-gb" if voice.startswith("b") else "en-us")
+
+
+class _Supertonic:
+    """Supertonic 3. After the sample code of https://github.com/supertone-inc/supertonic
+    (MIT License, Copyright (c) 2025 Supertone Inc.)."""
+    _SAME = {"\u2013": "-", "\u2011": "-", "\u2014": "-", "\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'",
+             "\u00b4": "'", "[": " ", "]": " ", "/": " ", "\\": " ", "\u2192": " ", "\u2190": " ", "@": " at ",
+             "e.g.,": "for example, ", "i.e.,": "that is, "}
+
+    def __init__(self, folder: Path, session):
+        self._folder, self._styles = folder, {}
+        sizes = json.loads((folder / "onnx" / "tts.json").read_text("utf-8"))
+        self._letters = json.loads((folder / "onnx" / "unicode_indexer.json").read_text("utf-8"))
+        self.rate = sizes["ae"]["sample_rate"]
+        self._step = sizes["ae"]["base_chunk_size"] * sizes["ttl"]["chunk_compress_factor"]
+        self._depth = sizes["ttl"]["latent_dim"] * sizes["ttl"]["chunk_compress_factor"]
+        self._length, self._text, self._sound, self._wave = (
+            session(folder / "onnx" / f"{n}.onnx") for n in ("duration_predictor", "text_encoder", "vector_estimator", "vocoder"))
+
+    def _style(self, voice):
+        if voice not in self._styles:
+            data = json.loads((self._folder / "voice_styles" / f"{voice}.json").read_text("utf-8"))
+            self._styles[voice] = [np.array(data[k]["data"], np.float32).reshape(data[k]["dims"]) for k in ("style_ttl", "style_dp")]
+        return self._styles[voice]
+
+    def _ids(self, words):
+        words = unicodedata.normalize("NFKD", words)
+        for a, b in self._SAME.items():
+            words = words.replace(a, b)
+        words = re.sub(r"\s+([,.!?;:'])", r"\1", re.sub(r"\s+", " ", words)).strip()
+        if not re.search(r"[.!?;:,'\")}\u2026>]$", words):
+            words += "."
+        known = [self._letters[ord(c)] for c in f"<en>{words}</en>" if ord(c) < len(self._letters)]
+        return np.array([[i for i in known if i >= 0]], np.int64)
+
+    def create(self, words, voice, speed, fast):
+        style, rhythm = self._style(voice)
+        ids = self._ids(words)
+        mask = np.ones((1, 1, ids.shape[1]), np.float32)
+        seconds = self._length.run(None, {"text_ids": ids, "style_dp": rhythm, "text_mask": mask})[0] / speed
+        text = self._text.run(None, {"text_ids": ids, "style_ttl": style, "text_mask": mask})[0]
+        samples = int(seconds[0] * self.rate)
+        size = max(1, -(-samples // self._step))
+        sound = np.random.randn(1, self._depth, size).astype(np.float32)
+        steps = 8 if fast else 5           # more steps sound better; the processor has time for 5
+        for i in range(steps):
+            sound = self._sound.run(None, {
+                "noisy_latent": sound, "text_emb": text, "style_ttl": style, "text_mask": mask,
+                "latent_mask": np.ones((1, 1, size), np.float32),
+                "current_step": np.array([i], np.float32), "total_step": np.array([steps], np.float32)})[0]
+        return self._wave.run(None, {"latent": sound})[0][0][:samples], self.rate
 
 
 class _Silence:
@@ -125,16 +227,17 @@ class _Take:
 
 class Voice:
     def __init__(self, on_event: Callable[[str, object], None], *,
-                 models: str | Path | None = None, voice: str = "bf_emma",
+                 models: str | Path | None = None, voice: str = "F4", speed: float = SPEED, card: bool = True,
                  language: str = "en", threads: int = 4, silent: bool = False,
                  mic: int | str | None = None, speaker: int | str | None = None):
         self._emit_to = on_event
         self._models = Path(models or Path(__file__).resolve().parent / "models")
         self._threads, self._language, self._silent = threads, language, silent
-        self.voice, self.mic, self.speaker = voice, mic, speaker
+        self.voice, self.speed, self.mic, self.speaker = voice, speed, mic, speaker
+        self._card = card                  # try the graphics card
         self._lock = threading.RLock()
         self._model_lock = threading.Lock()
-        self._whisper = self._kokoro = self._vad = None
+        self._whisper = self._mouth = self._vad = None
         self._take: _Take | None = None    # the current recording
         self._talk = 0                     # goes up whenever reading should change or stop
         self._last_say = 0
@@ -158,21 +261,66 @@ class Voice:
                                              compute_type="int8", cpu_threads=self._threads,
                                              local_files_only=True)
 
-    def _load_mouth(self):
+    def _load_mouth(self, voice: str = ""):
+        """The voice that is chosen now, loaded and warm."""
+        kind = _Supertonic if re.fullmatch(r"[FM]\d", voice or self.voice) else _Kokoro
         with self._model_lock:
-            if self._kokoro is None:
-                import onnxruntime as ort
-                from kokoro_onnx import Kokoro
-                options = ort.SessionOptions()
+            if not isinstance(self._mouth, kind):
+                self._mouth = None         # one voice model at a time
+                self._mouth = self._new_mouth(kind, voice or self.voice)
+            return self._mouth
+
+    def _new_mouth(self, kind, voice):
+        import onnxruntime as ort
+        ort.set_default_logger_severity(3)
+        folder = self._models / ("supertonic" if kind is _Supertonic else "kokoro")
+        files = _cuda_folder() if self._card else None
+        self._card = files is not None
+        if files:
+            os.add_dll_directory(str(files))
+            ort.preload_dlls(directory=str(files))
+
+        def session(path):
+            options = ort.SessionOptions()
+            options.log_severity_level = 3
+            if self._card:                 # take only the memory it needs; the model has the rest
+                chosen = [("CUDAExecutionProvider", {"arena_extend_strategy": "kSameAsRequested",
+                                                     "cudnn_conv_algo_search": "HEURISTIC", "cudnn_conv_use_max_workspace": "0"}),
+                          "CPUExecutionProvider"]
+            else:
+                chosen = ["CPUExecutionProvider"]
                 options.intra_op_num_threads = self._threads
                 options.enable_cpu_mem_arena = False      # far less memory, same speed
-                session = ort.InferenceSession(str(self._models / "kokoro" / "kokoro-v1.0.onnx"),
-                                               options, providers=["CPUExecutionProvider"])
-                self._kokoro = Kokoro.from_session(
-                    session, str(self._models / "kokoro" / "voices-v1.0.bin"))
+            made = ort.InferenceSession(str(path), options, providers=chosen)
+            if self._card and made.get_providers()[0] != "CUDAExecutionProvider":
+                raise RuntimeError("the graphics card can't be used")
+            return made
 
-    def _accent(self):
-        return "en-gb" if self.voice.startswith("b") else "en-us"
+        try:
+            mouth = kind(folder, session)
+            mouth.create("Hi there.", voice, SPEED, self._card)   # the first time is slow
+            return mouth
+        except Exception as e:
+            if not self._card:
+                raise
+            print(f"voice: using the processor: {type(e).__name__}", file=sys.stderr)
+            self._card = False
+            return self._new_mouth(kind, voice)
+
+    def _create(self, words):
+        """Words to sound. If the graphics card is full, carry on with the processor."""
+        voice = self.voice
+        mouth = self._load_mouth(voice)
+        try:
+            audio, rate = mouth.create(words, voice, self.speed, self._card)
+        except Exception as e:
+            if not self._card:
+                raise
+            print(f"voice: going on with the processor: {type(e).__name__}", file=sys.stderr)
+            with self._model_lock:
+                self._card, self._mouth = False, None
+            audio, rate = self._load_mouth(voice).create(words, voice, self.speed, False)
+        return _trim(np.asarray(audio, dtype=np.float32), rate), rate
 
     def _emit(self, name, value=None):
         if not self._closed:
@@ -366,13 +514,13 @@ class Voice:
         def prepare():
             try:
                 self._load_mouth()
-                for sentence in _quick_start(_sentences(tokens)):
-                    if not current():
-                        return
-                    if words := speakable(sentence):
-                        audio, rate = self._kokoro.create(words, voice=self.voice, speed=1.05,
-                                                          lang=self._accent())
-                        put((np.asarray(audio, dtype=np.float32), rate))
+                sentences = _sentences(tokens)
+                for sentence in sentences if self._card else _quick_start(sentences):
+                    for words in _short(speakable(sentence)):
+                        if not current():
+                            return
+                        if words:
+                            put(self._create(words))
                 put(None)
             except Exception as e:
                 put(e)
@@ -391,6 +539,8 @@ class Voice:
                 if isinstance(item, Exception):
                     raise item
                 audio, rate = item
+                if not len(audio):
+                    continue
                 if out is None:
                     out = _Silence(rate) if self._silent else self._open(
                         "OutputStream", device=self.speaker, channels=1, samplerate=rate, dtype="float32")
@@ -440,7 +590,7 @@ def serve(args) -> None:
             except OSError:                # Juno has gone
                 os._exit(0)
 
-    voice = Voice(send, models=args.models, voice=args.voice, threads=args.threads, silent=args.silent)
+    voice = Voice(send, models=args.models, voice=args.voice, threads=args.threads, silent=args.silent, card=not args.no_card)
     pieces: queue.Queue | None = None      # the answer being read, while it is written
     skip = False                           # after hush, ignore the rest of that answer
 
@@ -449,6 +599,12 @@ def serve(args) -> None:
             return min(60.0, max(.5, float(order[name])))
         except (KeyError, TypeError, ValueError):
             return usual
+
+    def warm():
+        try:
+            voice._load_mouth()
+        except Exception as e:             # reported when there is something to read
+            print(f"voice: loading failed: {type(e).__name__}", file=sys.stderr)
 
     def finish_pieces():
         nonlocal pieces
@@ -481,8 +637,12 @@ def serve(args) -> None:
             finish_pieces()
             if do == "start":
                 voice.start(patience=number(order, "wait", GIVE_UP), pause=number(order, "pause", PAUSE))
-                if order.get("answer"):    # it will be answered aloud, so have the voice ready
-                    threading.Thread(target=voice._load_mouth, daemon=True).start()
+                threading.Thread(target=warm, daemon=True).start()   # the answer is read aloud
+        elif do == "set":
+            name = str(order.get("voice") or voice.voice)
+            if re.fullmatch(r"[FM]\d|[a-z]{2}_[a-z]+", name):
+                voice.voice = name
+            voice.speed = min(1.5, number(order, "speed", voice.speed))
         elif do == "stop":
             voice.stop()
         elif do == "cancel":
@@ -501,7 +661,8 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Voice helper for Juno")
     ap.add_argument("--serve", action="store_true", required=True)
     ap.add_argument("--models")
-    ap.add_argument("--voice", default="bf_emma")
+    ap.add_argument("--voice", default="F4")
+    ap.add_argument("--no-card", action="store_true", help="read aloud on the processor")
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--silent", action="store_true", help="keep the timing but make no sound (tests)")
     serve(ap.parse_args())

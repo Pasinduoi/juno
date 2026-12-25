@@ -43,7 +43,7 @@ class VoiceTest(unittest.TestCase):
         end = time.monotonic() + 8
         while time.monotonic() < end:
             for e in self.heard:
-                if e["event"] == event:
+                if e["event"] == event and e.get("do") != "set":  # the settings go first
                     return e
             time.sleep(0.02)
         self.fail(f"no {event} in {self.heard}")
@@ -51,6 +51,32 @@ class VoiceTest(unittest.TestCase):
     def test_orders_arrive_whole(self):
         self.voice.order({"do": "say", "text": "Caf\u00e9\nnext \"line\""})
         self.assertEqual(self.wait("got")["text"], "Caf\u00e9\nnext \"line\"")
+
+    def test_settings(self):
+        styles = voice_api.VOICE / "models" / "supertonic" / "voice_styles"
+        styles.mkdir(parents=True)
+        for name in ("F1", "F4"):
+            (styles / f"{name}.json").write_text("{}")
+        self.assertEqual((voice_api.get_settings()["voice"], voice_api.voices()), ("F4", ["F1", "F4"]))
+        self.assertTrue(voice_api.sounds())
+        whole, voice_api.voice = voice_api.voice, self.voice
+        try:
+            self.voice.order({"do": "say", "text": "hi"})
+            self.wait("got")
+            self.assertEqual([e for e in self.heard if e["event"] == "got"][0], {"event": "got", "do": "set", "voice": "F4", "speed": 1.05})
+            self.heard.clear()
+            voice_api.put_settings(voice_api.Settings(voice="F1", speed=1.2, sounds=False))
+            end = time.monotonic() + 5
+            while not any(e.get("voice") == "F1" for e in self.heard) and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertIn({"event": "got", "do": "set", "voice": "F1", "speed": 1.2}, self.heard)
+            with self.assertRaises(voice_api.HTTPException):
+                voice_api.put_settings(voice_api.Settings(voice="M9"))
+        finally:
+            voice_api.voice = whole
+        self.assertEqual((voice_api.load_settings().voice, voice_api.sounds()), ("F1", False))
+        (voice_api.VOICE / "settings.json").write_text("broken")
+        self.assertEqual(voice_api.load_settings().voice, "F4")
 
     def test_the_voice_page_can_start_a_conversation(self):
         whole, manager = voice_api.voice, voice_api.manager

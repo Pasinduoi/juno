@@ -1,0 +1,79 @@
+import { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
+import type { VoiceControls } from "../lib/voice";
+
+interface Saved { voice: string; speed: number; sounds: boolean; voices: string[]; with_sounds: string[] }
+
+const SAMPLE = "Hi, I'm Juno. Tell me what you need, and I'll get on with it.";
+const LAUGH = " <laugh> And I'll only laugh when it's funny.";
+const name = (v: string) => (v === "bf_emma" ? "Emma" : v.slice(1));
+
+/** Which voice reads aloud, and how. Every change is saved at once. */
+export function VoiceSettings({ controls }: { controls: VoiceControls }) {
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const [error, setError] = useState("");
+  const saving = useRef(Promise.resolve());
+
+  useEffect(() => {
+    api<Saved>("/voice/settings").then(setSaved, () => setError("Voice settings couldn't be loaded. Close Settings and try again."));
+  }, []);
+
+  if (!saved) return <p className="text-[14px] text-ink-2">{error || "Loading"}</p>;
+  if (!saved.voices.length) return <p className="max-w-[60ch] text-[14px] text-ink-2">Voice isn't installed. The steps are in CLAUDE.md, in Juno's project folder, under "Voice".</p>;
+
+  const change = (part: Partial<Saved>) => {
+    const next = { ...saved, ...part };
+    setSaved(next);
+    setError("");
+    // One after another, so a slower earlier save can't undo a later one.
+    saving.current = saving.current.then(() => api("/voice/settings", "PUT", { voice: next.voice, speed: next.speed, sounds: next.sounds }))
+      .then(() => undefined, (e) => setError(e instanceof Error ? e.message : "Couldn't save. Try again."));
+  };
+  const canLaugh = saved.with_sounds.includes(saved.voice);
+  const busy = controls.talk.phase !== "off" || !["off", "speaking"].includes(controls.state);
+  const hear = async () => {
+    await saving.current;
+    controls.say(SAMPLE + (canLaugh && saved.sounds ? LAUGH : ""));
+    controls.sayEnd();
+  };
+  const groups = [["Female", "F"], ["Male", "M"], ["Other", "b"]].map(([label, first]) => ({ label, voices: saved.voices.filter((v) => v.startsWith(first)) }));
+
+  return (
+    <>
+      <div role="radiogroup" aria-label="Voice" className="flex flex-col gap-3">
+        {groups.filter((g) => g.voices.length).map((g) => (
+          <div key={g.label} className="flex items-center gap-4">
+            <span className="w-14 text-[14px] font-bold">{g.label}</span>
+            <div className="inline-flex border border-ink">
+              {g.voices.map((v) => (
+                <button key={v} type="button" role="radio" aria-checked={saved.voice === v} aria-label={v === "bf_emma" ? "Emma" : `${g.label} ${name(v)}`} onClick={() => change({ voice: v })}
+                  className={`h-9 min-w-11 px-3 text-[13px] font-medium transition-colors ${saved.voice === v ? "bg-ink text-sheet" : "hover:bg-shade"}`}>
+                  {name(v)}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <label className="mt-7 block text-[14px] font-bold">
+        Speed
+        <span className="mt-2 flex items-center gap-4 font-normal">
+          <input type="range" min={0.8} max={1.4} step={0.05} value={saved.speed} className="w-56 accent-red"
+            onChange={(e) => setSaved({ ...saved, speed: Number(e.target.value) })}
+            onPointerUp={(e) => change({ speed: Number(e.currentTarget.value) })} onKeyUp={(e) => change({ speed: Number(e.currentTarget.value) })} />
+          <span className="text-[14px] tabular-nums text-ink-2">{saved.speed.toFixed(2)}×</span>
+        </span>
+      </label>
+
+      <label className={`mt-6 flex items-start gap-3 text-[14px] ${canLaugh ? "" : "text-ink-3"}`}>
+        <input type="checkbox" checked={saved.sounds && canLaugh} disabled={!canLaugh} onChange={(e) => change({ sounds: e.target.checked })} className="mt-1 size-4 accent-red" />
+        <span><b>Laughs and sighs</b><br />{canLaugh ? "Now and then, in the Voice tab, when it fits what Juno says." : "Emma can't do this. The numbered voices can."}</span>
+      </label>
+
+      <button type="button" onClick={hear} disabled={busy} className="btn mt-7">{controls.state === "speaking" ? "Hear it again" : "Hear it"}</button>
+      {busy && <p className="mt-2 text-[13px] text-ink-2">End the conversation first.</p>}
+      {(error || controls.note) && <p role="alert" className="mt-4 text-[14px] text-red-deep">{error || controls.note}</p>}
+    </>
+  );
+}

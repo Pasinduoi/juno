@@ -1,8 +1,8 @@
 """Voice: runs voice.py (speech to text and reading aloud) as its own program and passes its events on.
 
 It has its own Python in ~/.juno/voice, because its libraries would make this sidecar slow
-to start. It starts on first use and closes when unused, since it needs up to 0.8 GB of
-memory that the model can use. main.py protects these routes with the app's token.
+to start. It starts on first use and closes when unused, since it needs up to 1.8 GB of
+memory and 0.5 GB of the graphics card. main.py protects these routes with the app's token.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from agent import manager
 from llama_server import kill_with_parent
@@ -31,7 +31,40 @@ COMMAND = [str(VOICE / "env" / "Scripts" / "python.exe"), str(VOICE / "voice.py"
 UNUSED_SECONDS = 10 * 60
 _KEEP_ALIVE = 3  # seconds; also how soon a closed window is noticed
 
+_SUPERTONIC = [f"{kind}{n}" for kind in "FM" for n in range(1, 6)]  # these can laugh, sigh and breathe
+_KOKORO = ["bf_emma"]
+
 router = APIRouter(prefix="/voice")
+
+
+class Settings(BaseModel):
+    voice: str = "F4"
+    speed: float = Field(1.05, ge=0.8, le=1.4)
+    sounds: bool = True  # now and then a laugh, a sigh or a breath
+
+
+def voices() -> list[str]:
+    """The voices that are on this PC."""
+    models = VOICE / "models"
+    return [v for v in _SUPERTONIC if (models / "supertonic" / "voice_styles" / f"{v}.json").is_file()] + (
+        _KOKORO if (models / "kokoro" / "kokoro-v1.0.onnx").is_file() else [])
+
+
+def load_settings() -> Settings:
+    try:
+        settings = Settings.model_validate_json((VOICE / "settings.json").read_text("utf-8"))
+    except (OSError, ValueError):
+        settings = Settings()
+    here = voices()
+    if here and settings.voice not in here:
+        settings.voice = here[0]
+    return settings
+
+
+def sounds() -> bool:
+    """Whether the agent may write laughs and sighs in a spoken conversation."""
+    settings = load_settings()
+    return settings.sounds and settings.voice in _SUPERTONIC
 
 
 class Order(BaseModel):
@@ -71,8 +104,18 @@ class VoiceProcess:
                 if not start:
                     return
                 self._start()
+                self._write(self._set())
             self._wait_for_use(False)
             self._write(order)
+
+    @staticmethod
+    def _set() -> dict:
+        return {"do": "set", **load_settings().model_dump(include={"voice", "speed"})}
+
+    def settings_changed(self) -> None:
+        with self._lock:
+            if self._process and self._process.poll() is None:
+                self._write(self._set())
 
     def _write(self, order: dict) -> None:
         try:
@@ -130,6 +173,23 @@ class VoiceProcess:
 voice = VoiceProcess()
 talk = voice.talk = Talk(voice.order, manager, voice.show)
 manager.listener = talk.on_agent
+manager.voice_sounds = sounds
+
+
+@router.get("/settings")
+def get_settings() -> dict:
+    return {**load_settings().model_dump(), "voices": voices(), "with_sounds": _SUPERTONIC}
+
+
+@router.put("/settings")
+def put_settings(body: Settings) -> dict:
+    if body.voice not in voices():
+        raise HTTPException(400, "That voice isn't on this PC.")
+    new = VOICE / "settings.json.new"
+    new.write_text(body.model_dump_json(), "utf-8")
+    new.replace(VOICE / "settings.json")
+    voice.settings_changed()
+    return get_settings()
 
 
 @router.post("")

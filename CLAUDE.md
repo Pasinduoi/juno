@@ -47,21 +47,23 @@ npm install --prefix "$HOME\.juno\pi" --ignore-scripts @earendil-works/pi-coding
 
 Check: `~/.juno/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js` exists. No account or key is needed; Pi talks to the local model.
 
-### 5. Voice (optional, about 1 GB)
+### 5. Voice (optional, about 1.2 GB)
 
 Without this, the Voice tab says that it isn't installed and Chat has no mic. From the project folder:
 
 ```powershell
 py -3.12 -m venv "$HOME\.juno\voice\env"
-& "$HOME\.juno\voice\env\Scripts\python.exe" -m pip install -r voice\requirements.lock.txt
+& "$HOME\.juno\voice\env\Scripts\python.exe" -m pip install --no-deps -r voice\requirements.lock.txt
 Copy-Item voice\voice.py, voice\test_voice.py "$HOME\.juno\voice"
 hf download Systran/faster-whisper-base.en config.json model.bin tokenizer.json vocabulary.txt --local-dir "$HOME\.juno\voice\models\whisper"
-New-Item -ItemType Directory -Force "$HOME\.juno\voice\models\kokoro"
-curl.exe -L -o "$HOME\.juno\voice\models\kokoro\kokoro-v1.0.onnx" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
-curl.exe -L -o "$HOME\.juno\voice\models\kokoro\voices-v1.0.bin" https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin
+hf download Supertone/supertonic-3 --include "onnx/*" "voice_styles/*" "LICENSE" --local-dir "$HOME\.juno\voice\models\supertonic"
 ```
 
-Check: `& "$HOME\.juno\voice\env\Scripts\python.exe" "$HOME\.juno\voice\test_voice.py"` ends with `ALL PASSED`. It makes no sound and doesn't open the mic.
+`--no-deps` matters: the list is complete, and without it pip also installs the plain `onnxruntime`, which breaks the graphics card version. The voice, Supertonic 3, is under the OpenRAIL-M license, which has rules on use (for example, no impersonating people).
+
+It speaks on the graphics card, using NVIDIA's files from Unsloth Desktop (`CUDA_FILES` in `voice/voice.py`). Without them it uses the processor, which is slower.
+
+Check: `& "$HOME\.juno\voice\env\Scripts\python.exe" "$HOME\.juno\voice\test_voice.py"` ends with `ALL PASSED`, and says "voice loaded … on the graphics card". It makes no sound and doesn't open the mic.
 
 ### 6. Build and install Juno
 

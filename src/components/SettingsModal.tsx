@@ -4,11 +4,14 @@ import { api } from "../lib/api";
 import { THEMES, type Theme } from "../lib/theme";
 import { FolderPicker } from "./agent/FolderPicker";
 import { LevelPicker } from "./agent/LevelPicker";
+import type { VoiceControls } from "../lib/voice";
 import { CloseGlyph } from "./Glyphs";
+import { VoiceSettings } from "./VoiceSettings";
 
 const CATEGORIES = [
   { id: "model", label: "Model" },
   { id: "agent", label: "Agent" },
+  { id: "voice", label: "Voice" },
   { id: "look", label: "Look" },
 ] as const;
 type CategoryId = (typeof CATEGORIES)[number]["id"];
@@ -60,6 +63,7 @@ interface SettingsModalProps {
   onTheme: (theme: Theme) => void;
   agent: AgentState | null;
   onAgentChanged: () => void;
+  voice: VoiceControls;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -74,6 +78,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTheme,
   agent,
   onAgentChanged,
+  voice,
 }) => {
   const [category, setCategory] = useState<CategoryId>("model");
 
@@ -128,6 +133,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {category === "agent" && (agent
               ? <AgentSettings agent={agent} onChanged={onAgentChanged} />
               : <Heading title="Agent" about="Waiting for Juno's engine to start." />)}
+
+            {category === "voice" && (
+              <>
+                <Heading title="Voice" about="How Juno sounds when it reads aloud, in the Voice tab and in Chat." />
+                {open && <VoiceSettings controls={voice} />}
+              </>
+            )}
 
             {category === "look" && (
               <>

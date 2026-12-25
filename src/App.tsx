@@ -679,6 +679,7 @@ export default function App() {
         onTheme={setTheme}
         agent={agent}
         onAgentChanged={refreshAgent}
+        voice={voice}
       />
       <FileBrowser open={showFileBrowser} onClose={() => setShowFileBrowser(false)} onSelect={applyModelPath} initialPath={modelPath} />
     </div>

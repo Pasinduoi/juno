@@ -74,6 +74,10 @@ This is a spoken conversation. The user talks, and your words are read aloud to 
 - Their words come from speech recognition, so names and unusual words may be written wrong. Work out what they meant. If it still isn't clear, ask one short question instead of guessing.
 - Just do what they ask. Before something is sent or deleted for good, Juno itself asks them to confirm that step out loud, so don't ask as well."""
 
+_SOUNDS = """
+- Your voice can make a sound where you write <laugh>, <sigh> or <breath>. Use one only where a person really would, such as <laugh> at something funny, at most one in an answer, and never with serious or bad news. Most answers have none. Never mention that you can do this."""
+_SOUND = re.compile(r"<(?:laugh|sigh|breath)>[ ]?")
+
 _SENDING = {
     "full": "It sends at once and can't be taken back, so check the person and the exact words first.",
     "other": "The user is asked before it sends.",
@@ -236,10 +240,16 @@ class Run:
         folders = [check_folder(f) for f in self.data["folders"]]
         self.ctx = Context(folders=folders, level=self.data["level"], known_urls=urls_in(message))
         extra = "".join(f"\n- You may also use {f}." for f in folders[1:])
+        # The prompt keeps the time the task began. A changed prompt makes the model read
+        # everything again, which takes seconds, so a new time goes with the message.
+        now = datetime.now().strftime("%A %d %B %Y, %H:%M")
+        began = self.data.setdefault("began", now)
+        if now != began:
+            message = f"(It is now {now}.)\n\n{message}"
         prompt = SYSTEM_PROMPT.format(folder=folders[0], extra=extra, level=_LEVELS[self.ctx.level],
                                       sending=_SENDING.get(self.ctx.level, _SENDING["other"]),
-                                      voice=_VOICE if self.data.get("voice") else "",
-                                      now=datetime.now().strftime("%A %d %B %Y, %H:%M"))
+                                      voice=_VOICE + (_SOUNDS if self.manager.voice_sounds() else "") if self.data.get("voice") else "",
+                                      now=began)
         # In a conversation a quick answer matters more than a long think.
         self._write_pi_config(llm, "low" if self.data.get("voice") else "xhigh")
 
@@ -336,6 +346,8 @@ class Run:
                 if self._text_step is None:
                     self._text_step = self.step("text", text="")
                 self._text_step["text"] += part.get("delta", "")
+                if self.data.get("voice"):  # heard, not shown
+                    self._text_step["text"] = _SOUND.sub("", self._text_step["text"])
                 self.manager.tell(self.data["id"], "text", part.get("delta", ""))
                 self.touch(save=False)
         elif kind == "message_end":
@@ -566,6 +578,7 @@ class Manager:
         self.settings = {"folders": [str(DEFAULT_FOLDER)], "level": "full"}
         self.schedules: list[dict] = []
         self.listener: Callable[[str, str, str], None] | None = None  # the spoken conversation
+        self.voice_sounds: Callable[[], bool] = lambda: False
 
     def bump(self) -> None:
         self.rev += 1

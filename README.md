@@ -41,7 +41,8 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 **The mic in Chat** writes what you say into the message box, where it waits for Send. The answer is read aloud.
 
 - Nothing leaves this PC because of the voice, and recordings are never saved.
-- `voice/voice.py` does the work as its own program in `~/.juno/voice`, on the processor. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs up to about 0.6 GB of memory.
+- The voice, its speed, and whether it may laugh and sigh are in **Settings, Voice**. The voices are Supertonic 3; Kokoro's Emma shows up too if its files are in `~/.juno/voice/models/kokoro`.
+- `voice/voice.py` does the work as its own program in `~/.juno/voice`: listening on the processor, speaking on the graphics card (about 0.5 GB), or on the processor when the card can't be used. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs up to about 1.8 GB of memory.
 - Setting it up: step 5 in [CLAUDE.md](CLAUDE.md). Tests: `voice/test_voice.py` (with the Python in `~/.juno/voice/env`), `sidecar/test_voice_talk.py` and `sidecar/test_voice_api.py`.
 
 ## Dark mode
