@@ -94,7 +94,7 @@
    Loops only move whole layers (transform/opacity), so the graphics card slides
    finished pictures around instead of redrawing. They stop when the window is
    in the background: App sets data-still on the root. */
-[data-still] :is(.moon, .task-orbit, .orbiter i, .beacon, .mascot, .mascot-spin),
+[data-still] :is(.moon, .talk-orbit, .talk-voice i, .task-orbit, .orbiter i, .beacon, .mascot, .mascot-spin),
 [data-still] .beacon::after { animation-play-state: paused !important; }
 
 @keyframes turn { to { transform: rotate(360deg); } }
@@ -123,6 +123,23 @@
 .voice-level i { width: 3px; height: 100%; background: var(--color-red); transform: scaleY(max(.15, calc(var(--level) * var(--part, 1)))); transition: transform .09s linear; }
 .voice-level i:is(:first-child, :last-child) { --part: .45; }
 .voice-level i:is(:nth-child(2), :nth-child(4)) { --part: .75; }
+
+/* The big mic of the voice page. Its rings follow your voice, or turn while Juno works. */
+.talk-mic { position: relative; display: grid; place-items: center; width: 300px; height: 300px; }
+.talk-mic > * { grid-area: 1 / 1; }
+.talk-ring { width: 156px; height: 156px; border: 1.5px solid var(--color-red); border-radius: 50%; opacity: calc(.75 - var(--n) * .2); transform: scale(calc(1 + var(--level) * var(--n) * .3)); transition: transform .12s linear, opacity .3s; pointer-events: none; }
+.talk-orbit { width: 224px; height: 224px; border: 1px dashed var(--color-ink-3); border-radius: 50%; pointer-events: none; }
+.talk-orbit::after { content: ""; position: absolute; top: -6px; left: 50%; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--color-red); }
+.talk-orbit { position: relative; }
+.talk-orbit[data-on] { animation: turn 2.4s linear infinite; }
+.talk-button { z-index: 1; display: grid; place-items: center; width: 148px; height: 148px; border-radius: 50%; color: var(--color-sheet); background: var(--color-ink); transition: background-color .2s, transform .15s; }
+.talk-button:hover:not(:disabled), .talk-button[data-on] { background: var(--color-red); }
+.talk-button:active:not(:disabled) { transform: scale(.97); }
+.talk-button:disabled { opacity: .35; }
+.talk-voice i { width: 7px; background: currentColor; animation: talk 1s ease-in-out infinite; }
+@keyframes talk { 0%, 100% { transform: scaleY(.25); } 50% { transform: scaleY(var(--part, 1)); } }
+.talk-voice i:nth-child(2n) { animation-delay: -.35s; }
+.talk-voice i:nth-child(3n) { animation-delay: -.6s; }
 
 .beacon { position: relative; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--color-red); flex-shrink: 0; }
 .beacon::after { content: ""; position: absolute; inset: 0; border-radius: 50%; border: 1px solid var(--color-red); animation: ping 1.8s ease-out infinite; }

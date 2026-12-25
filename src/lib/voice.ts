@@ -4,15 +4,26 @@ import { api, apiFetch } from "./api";
 export type VoiceState = "off" | "starting" | "listening" | "transcribing" | "speaking";
 
 interface VoiceEvent { event: string; text?: string; value?: number; message?: string }
+
+/** The spoken conversation with the agent, run by sidecar/voice_talk.py. */
+export interface Talk {
+  phase: "off" | "starting" | "listening" | "writing" | "working" | "speaking";
+  /** The agent task this conversation is. */
+  run: string;
+  heard: string;
+  note: string;
+}
+const NO_TALK: Talk = { phase: "off", run: "", heard: "", note: "" };
 type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };
 
 const NOTE_TIME = 5000;
 
-/** Dictation and reading aloud, done by voice.py on this PC. `onText` gets what was said. */
+/** Dictation, reading aloud and conversations, done by voice.py on this PC. `onText` gets what was said. */
 export function useVoice(onText: (text: string) => void) {
   const [state, setState] = useState<VoiceState>("off");
   const [level, setLevel] = useState(0);
   const [note, setNote] = useState("");
+  const [talk, setTalk] = useState<Talk>(NO_TALK);
   const heard = useRef(onText);
   useEffect(() => { heard.current = onText; });
 
@@ -29,6 +40,7 @@ export function useVoice(onText: (text: string) => void) {
   const handle = useCallback((e: VoiceEvent) => {
     if (e.event === "listening" || e.event === "transcribing" || e.event === "speaking") setState(e.event);
     else if (e.event === "level") setLevel(e.value ?? 0);
+    else if (e.event === "talk") { setTalk(e as unknown as Talk); setLevel(0); }
     else if (e.event === "text") heard.current(e.text ?? "");
     else if (e.event === "nothing_heard") setNote("I didn't hear anything. Try again a bit closer to the mic.");
     else if (e.event === "error") setNote(e.message ?? "Voice didn't work. Try again.");
@@ -55,7 +67,7 @@ export function useVoice(onText: (text: string) => void) {
             for (const part of parts) if (part.startsWith("data: ")) handle(JSON.parse(part.slice(6)));
           }
         } catch { /* the engine closed or this window is closing */ }
-        if (events.current === line) { events.current = null; setState("off"); }
+        if (events.current === line) { events.current = null; setState("off"); setTalk((t) => ({ ...t, phase: "off" })); }
       })();
     } catch (e) {
       if (events.current === line) events.current = null;
@@ -86,16 +98,26 @@ export function useVoice(onText: (text: string) => void) {
     }
   }, [connect]);
 
+  const converse = useCallback(async (order: "tap" | "stop" | "end" | "fresh") => {
+    try {
+      await connect();
+      await api("/voice/talk", "POST", { do: order });
+    } catch (e) {
+      setTalk((t) => ({ ...t, note: e instanceof Error ? e.message : "Voice didn't work. Try again." }));
+    }
+  }, [connect]);
+
   const actions = useMemo(() => ({
+    converse,
     listen: () => { setNote(""); setLevel(0); setState("starting"); void send({ do: "start" }); },
     finish: () => void send({ do: "stop" }),
     cancel: () => void send({ do: "cancel" }),
     say: (text: string) => void send({ do: "say", text }),
     sayEnd: () => void send({ do: "say_end" }),
     hush: () => void send({ do: "hush" }),
-  }), [send]);
+  }), [send, converse]);
 
-  return { state, level, note, ...actions };
+  return { state, level, note, talk, ...actions };
 }
 
 export type VoiceControls = ReturnType<typeof useVoice>;

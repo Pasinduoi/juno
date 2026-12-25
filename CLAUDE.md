@@ -49,7 +49,7 @@ Check: `~/.juno/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.
 
 ### 5. Voice (optional, about 1 GB)
 
-Without this, the voice buttons are hidden. From the project folder:
+Without this, the Voice tab says that it isn't installed and Chat has no mic. From the project folder:
 
 ```powershell
 py -3.12 -m venv "$HOME\.juno\voice\env"
@@ -75,7 +75,7 @@ npx tauri build --bundles nsis
 
 The installer is `src-tauri\target\release\bundle\nsis\Juno_1.0.0_x64-setup.exe`. Windows may warn that it isn't signed. In Juno, open **Settings**, choose the model file ending in `00001-of-00002.gguf`, and wait for **Ready**.
 
-**Before the first agent task, tell the user this:** the agent starts with **Full access**. It runs commands, changes files and sends messages without asking. Suggest **Ask first** until they trust it. The choice is on the Agent page. The rules are a filter, not a sandbox.
+**Before the first agent task, tell the user this:** the agent starts with **Full access**. It runs commands, changes files and sends messages without asking, also from the Voice tab. Suggest **Ask first** until they trust it. The choice is in Settings, Agent. The rules are a filter, not a sandbox.
 
 ### 7. Strata, a faster engine (optional, about 25 GB more)
 
@@ -89,8 +89,9 @@ https://github.com/Niko1221/Strata (`strata-control-…-windows-x86_64.zip` unde
 
 ## Working on the code
 
-- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_engine_plan.py` and `test_voice_api.py`.
+- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_engine_plan.py`, `test_voice_api.py` and `test_voice_talk.py`.
 - Never change the identifier `com.terminal.desktop` or the `terminal_*` storage keys: saved chats are stored under them.
 - Use the colour names in `src/theme.css` (`bg-paper`, `text-ink`), so light and dark mode both work.
 - Only one engine fits on the card. Close Juno before starting another copy of the model.
+- `voice/voice.py` runs from its copy in `~/.juno/voice`, so copy it there after a change.
 - Don't loosen the rules in `sidecar/agent_policy.py` unless the user asks for it.

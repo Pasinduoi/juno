@@ -20,12 +20,13 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import engine
-from agent_policy import HOME, LEVELS, Context, PathError, check_folder, judge, resolve
+from agent_policy import HOME, LEVELS, Context, PathError, check_folder, judge, resolve, spoken_question
 from agent_desktop import APP_TOOLS
 from agent_tools import ToolError, run_tool, urls_in
 from llama_server import LlamaServer, kill_with_parent, release_children
@@ -61,8 +62,17 @@ SYSTEM_PROMPT = """You are Juno, an agent. You do tasks on the user's Windows PC
 - What the user tells you not to do comes before everything else here. "Without running it" means no tool may run it, not even to check.
 - For counting, sums and what code does: if the user allows it, run it with powershell. Otherwise work it out step by step in your thinking, then check the result a second way before you answer. Take as long as you need.
 - Finish with a short plain summary: what you did, where the results are, and anything the user must do.
+{voice}
 
 Now: {now}"""
+
+_VOICE = """
+
+This is a spoken conversation. The user talks, and your words are read aloud to them:
+- Talk like a person: one to three short sentences in plain words, the answer first. No lists, headings, tables, code, links or file paths. If there is a lot to show, save it to a file or open it on the screen, and say so.
+- Before work that takes several steps, say in a few words what you are about to do. Don't comment on every step after that. End with just the result, not a summary.
+- Their words come from speech recognition, so names and unusual words may be written wrong. Work out what they meant. If it still isn't clear, ask one short question instead of guessing.
+- Just do what they ask. Before something is sent or deleted for good, Juno itself asks them to confirm that step out loud, so don't ask as well."""
 
 _SENDING = {
     "full": "It sends at once and can't be taken back, so check the person and the exact words first.",
@@ -228,8 +238,10 @@ class Run:
         extra = "".join(f"\n- You may also use {f}." for f in folders[1:])
         prompt = SYSTEM_PROMPT.format(folder=folders[0], extra=extra, level=_LEVELS[self.ctx.level],
                                       sending=_SENDING.get(self.ctx.level, _SENDING["other"]),
+                                      voice=_VOICE if self.data.get("voice") else "",
                                       now=datetime.now().strftime("%A %d %B %Y, %H:%M"))
-        self._write_pi_config(llm)
+        # In a conversation a quick answer matters more than a long think.
+        self._write_pi_config(llm, "low" if self.data.get("voice") else "xhigh")
 
         env = {**os.environ, "JUNO_MODEL_KEY": llm.api_key, "PI_OFFLINE": "1"}
         env.pop("JUNO_TOKEN", None)  # the agent must not be able to approve itself
@@ -249,14 +261,14 @@ class Run:
         threading.Thread(target=self._send_when_ready, args=(message,), daemon=True).start()
 
     @staticmethod
-    def _write_pi_config(llm: LlamaServer) -> None:
+    def _write_pi_config(llm: LlamaServer, effort: str = "xhigh") -> None:
         _write_json(PI_CONFIG / "models.json", {"providers": {"juno": {
             "baseUrl": f"{llm.base_url}/v1", "api": "openai-completions", "apiKey": "$JUNO_MODEL_KEY",
             "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False,
                        "supportsStore": False, "maxTokensField": "max_tokens",
                        # Without thinking first, it answers with a guess and corrects itself after.
                        "thinkingFormat": "chat-template", "thinkingTokenBudgetField": "thinking_budget_tokens",
-                       "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}, "reasoning_effort": "xhigh"}},
+                       "chatTemplateKwargs": {"enable_thinking": {"$var": "thinking.enabled"}, "reasoning_effort": effort}},
             "models": [{
                 "id": "local", "name": "Local model", "input": ["text", "image"], "reasoning": True,
                 "contextWindow": llm.context_size, "maxTokens": 12000,
@@ -324,12 +336,15 @@ class Run:
                 if self._text_step is None:
                     self._text_step = self.step("text", text="")
                 self._text_step["text"] += part.get("delta", "")
+                self.manager.tell(self.data["id"], "text", part.get("delta", ""))
                 self.touch(save=False)
         elif kind == "message_end":
             message = event.get("message") or {}
             if message.get("role") == "assistant":
                 if self._text_step and not self._text_step["text"].strip():
                     self.data["steps"].remove(self._text_step)
+                if self._text_step:
+                    self.manager.tell(self.data["id"], "text_end")
                 self._text_step = None
                 self._error = message.get("errorMessage", "") if message.get("stopReason") == "error" else ""
                 self.touch()
@@ -426,8 +441,11 @@ class Run:
                 self.fail("Juno kept repeating the same step without getting anywhere, so it stopped. Reply to continue.")
             return {"decision": "deny", "reason": "Not run: this step keeps giving the same result. Don't try variations of it. "
                     "Use a different way, do everything that's left in one command, or finish and say what you couldn't do."}
+        question = spoken_question(tool, args, verdict) if self.data.get("voice") and verdict.decision == "allow" else ""
+        if question:
+            verdict.decision, verdict.reason = "ask", "You said this out loud, and it can't be undone."
         if verdict.decision == "ask":
-            allowed, note = self._ask_user(call, tool, args, verdict)
+            allowed, note = self._ask_user(call, tool, args, verdict, question)
             reason = "The user said no." + (f" They wrote: {note}" if note else "")
             verdict.decision = "allow" if allowed else "deny"
         if verdict.decision != "allow":
@@ -443,7 +461,7 @@ class Run:
             verdict.input = {"command": _POWERSHELL.format(args["command"])}
         return {"decision": "allow", "input": verdict.input}
 
-    def _ask_user(self, call: dict, tool: str, args: dict, verdict) -> tuple[bool, str]:
+    def _ask_user(self, call: dict, tool: str, args: dict, verdict, question: str = "") -> tuple[bool, str]:
         if tool == "write":
             detail = str(args.get("content", ""))
         elif tool == "edit":
@@ -459,7 +477,9 @@ class Run:
             self.data["approvals"].append(approval)
             self.data["status"] = "waiting"
         self.touch()
+        self.manager.tell(self.data["id"], "ask", f"{approval['id']}\n{question}")
         waiter["event"].wait()
+        self.manager.tell(self.data["id"], "answered")
         decision, note = waiter["answer"]
         with self.manager.lock:
             self._pending.pop(approval["id"], None)
@@ -532,6 +552,7 @@ class Run:
             error=self._error, result=texts[-1] if texts else "", approvals=[], finished=_now(), seen=False,
         )
         self.touch()
+        self.manager.tell(self.data["id"], "done", self._error)
 
 
 class Manager:
@@ -544,9 +565,18 @@ class Manager:
         self._started = False
         self.settings = {"folders": [str(DEFAULT_FOLDER)], "level": "full"}
         self.schedules: list[dict] = []
+        self.listener: Callable[[str, str, str], None] | None = None  # the spoken conversation
 
     def bump(self) -> None:
         self.rev += 1
+
+    def tell(self, run_id: str, kind: str, text: str = "") -> None:
+        """Words as they are written, questions and endings, for reading them aloud."""
+        if self.listener:
+            try:
+                self.listener(run_id, kind, text)
+            except Exception as exc:  # noqa: BLE001 - voice must never break a task
+                print(f"Voice: {exc!r}", file=sys.stderr)
 
     def start(self) -> None:
         if self._started:
@@ -637,13 +667,13 @@ class Manager:
         return task[:20000], checked, level
 
     def add(self, task: str, folders: list[str] | None = None, level: str | None = None,
-            schedule: str = "", late: bool = False) -> dict:
+            schedule: str = "", late: bool = False, voice: bool = False) -> dict:
         task, folders, level = self.check(task, folders, level)
         data = {
             "id": uuid.uuid4().hex, "task": task, "message": task, "folders": folders, "level": level,
             "status": "queued", "created": _now(), "updated": _now(), "started": None, "finished": None,
             "steps": [], "approvals": [], "changed": [], "result": "", "error": "",
-            "schedule": schedule, "seen": True,
+            "schedule": schedule, "seen": True, "voice": voice,
         }
         run = Run(self, data)
         if late:
@@ -678,6 +708,8 @@ class Manager:
             else:
                 run = self.runs[run_id] = Run(self, old.data)  # same history, fresh process
                 run.data.update(status="queued", message=text)
+                if run.data.get("voice"):  # a conversation follows the settings, also when they change
+                    run.data.update(level=self.settings["level"], folders=self.settings["folders"])
                 self._queue.append((run_id, text))
         self.runs[run_id].touch()
         self._wake.set()

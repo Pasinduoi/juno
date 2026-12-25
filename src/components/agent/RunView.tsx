@@ -27,6 +27,9 @@ function label(step: Step): string {
   return VERBS[tool] ?? tool;
 }
 
+/** What a step is doing, in one line. */
+export const doing = (step: Step) => [label(step), step.target?.split("\n")[0].slice(0, 80)].filter(Boolean).join(": ");
+
 /** One point on the task's path. Filled means done, red means happening or refused. */
 function ToolStep({ step }: { step: Step }) {
   const mark = { running: "bg-red border-red", done: "bg-ink border-ink", failed: "bg-paper border-red", blocked: "bg-paper border-red" }[step.status ?? "done"];

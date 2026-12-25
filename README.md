@@ -15,7 +15,7 @@ Open this folder in Claude Code and say: **"Set up Juno for me."** The steps are
 | Voice (optional) | [faster-whisper-base.en](https://huggingface.co/Systran/faster-whisper-base.en) and [Kokoro](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.0) |
 | Faster engine (optional) | [Strata](https://github.com/Niko1221/Strata/releases) |
 
-It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is uncensored, and the agent starts with full access to the PC without asking, so pick **Ask first** on the Agent page until you trust it.
+It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is uncensored, and the agent starts with full access to the PC without asking, so pick **Ask first** in Settings, Agent, until you trust it.
 
 ## The agent
 
@@ -33,11 +33,16 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 
 ## Voice
 
-Click the mic in the chat box and speak. The words wait in the box until you press Send, and the answer to them is read aloud. It works in chat only, not for the agent. Nothing leaves this PC, and recordings are never saved.
+**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Press the mic to interrupt, say "goodbye" or press End to stop. The mic also goes off after a minute without a word, and when you leave the tab.
 
+- It has the agent's permission level. Because words can be misheard, Juno reads back every message before it sends it, and every command that deletes for good, and only a clear spoken yes lets that step run (`spoken_question` in `sidecar/agent_policy.py`). It recognises them by name, so it's a safety net, not a guarantee. Anything else that needs your OK is answered on the screen.
+- `sidecar/voice_talk.py` runs the turns. A conversation is one task in the Agent tab. It thinks less than other tasks (`effort` in `sidecar/agent.py`), to answer sooner.
+
+**The mic in Chat** writes what you say into the message box, where it waits for Send. The answer is read aloud.
+
+- Nothing leaves this PC because of the voice, and recordings are never saved.
 - `voice/voice.py` does the work as its own program in `~/.juno/voice`, on the processor. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs up to about 0.6 GB of memory.
-- To set it up again: make a Python 3.12 environment in `~/.juno/voice/env`, install `voice/requirements.lock.txt` in it, copy `voice/voice.py` to `~/.juno/voice`, and put the models in `~/.juno/voice/models`: `whisper` (Systran/faster-whisper-base.en) and `kokoro` (kokoro-v1.0.onnx and voices-v1.0.bin). Without it, the mic button is hidden.
-- Tests: `~/.juno/voice/env/Scripts/python.exe voice/test_voice.py` and `sidecar/test_voice_api.py`.
+- Setting it up: step 5 in [CLAUDE.md](CLAUDE.md). Tests: `voice/test_voice.py` (with the Python in `~/.juno/voice/env`), `sidecar/test_voice_talk.py` and `sidecar/test_voice_api.py`.
 
 ## Dark mode
 

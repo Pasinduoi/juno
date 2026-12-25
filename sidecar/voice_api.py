@@ -1,4 +1,4 @@
-"""Voice: runs voice.py (dictation and reading aloud) as its own program and passes its events on.
+"""Voice: runs voice.py (speech to text and reading aloud) as its own program and passes its events on.
 
 It has its own Python in ~/.juno/voice, because its libraries would make this sidecar slow
 to start. It starts on first use and closes when unused, since it needs up to 0.8 GB of
@@ -22,10 +22,12 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from agent import manager
 from llama_server import kill_with_parent
+from voice_talk import Talk
 
 VOICE = Path.home() / ".juno" / "voice"
-COMMAND = [str(VOICE / "env" / "Scripts" / "python.exe"), str(VOICE / "voice.py"), "--serve"]
+COMMAND = [str(VOICE / "env" / "Scripts" / "python.exe"), str(VOICE / "voice.py"), "--serve", "--threads", "6"]
 UNUSED_SECONDS = 10 * 60
 _KEEP_ALIVE = 3  # seconds; also how soon a closed window is noticed
 
@@ -35,6 +37,10 @@ router = APIRouter(prefix="/voice")
 class Order(BaseModel):
     do: Literal["start", "stop", "cancel", "say", "say_end", "hush"]
     text: str = ""
+
+
+class TalkOrder(BaseModel):
+    do: Literal["tap", "stop", "end", "fresh"]
 
 
 def installed() -> bool:
@@ -48,8 +54,14 @@ class VoiceProcess:
         self._job = None
         self._unused: threading.Timer | None = None
         self.listeners: set[Callable[[dict], None]] = set()
+        self.talk: Talk | None = None
 
     def _tell(self, event: dict) -> None:
+        if self.talk and self.talk.on_voice(event):
+            return
+        self.show(event)
+
+    def show(self, event: dict) -> None:
         for listener in list(self.listeners):
             listener(event)
 
@@ -116,6 +128,8 @@ class VoiceProcess:
 
 
 voice = VoiceProcess()
+talk = voice.talk = Talk(voice.order, manager, voice.show)
+manager.listener = talk.on_agent
 
 
 @router.post("")
@@ -130,6 +144,20 @@ def order(body: Order) -> dict:
     return {"ok": True}
 
 
+@router.post("/talk")
+def talking(body: TalkOrder) -> dict:
+    if not installed():
+        raise HTTPException(503, "Voice isn't installed.")
+    if body.do == "tap" and not manager.state()["usable"]:
+        raise HTTPException(409, "Wait until the model is ready.")
+    try:
+        getattr(talk, body.do)()
+    except OSError as exc:
+        talk.end()
+        raise HTTPException(500, "Voice couldn't start.") from exc
+    return talk.state()
+
+
 @router.get("/events")
 async def events() -> StreamingResponse:
     loop = asyncio.get_running_loop()
@@ -142,6 +170,7 @@ async def events() -> StreamingResponse:
         voice.listeners.add(listener)
         try:
             yield ": connected\n\n"
+            yield f"data: {json.dumps(talk.state())}\n\n"
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), _KEEP_ALIVE)
@@ -151,6 +180,7 @@ async def events() -> StreamingResponse:
         finally:
             voice.listeners.discard(listener)
             if not voice.listeners:  # the window is gone: never leave the mic on
+                talk.end()
                 voice.order({"do": "cancel"}, start=False)
                 voice.order({"do": "hush"}, start=False)
                 voice.order({"do": "say_end"}, start=False)

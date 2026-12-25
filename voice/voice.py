@@ -96,11 +96,28 @@ class _Silence:
     def abort(self): pass
 
 
+def _quick_start(sentences: Iterable[str]) -> Iterable[str]:
+    """Split the first sentence at its commas. A whole sentence takes seconds to prepare,
+    and a few words are ready much sooner; the rest is prepared while they play."""
+    sentences = iter(sentences)
+    piece = ""
+    for part in re.split(r"(?<=[,;:])\s+|\s+(?=[\u2014\u2013]\s)", next(sentences, "")):
+        piece = f"{piece} {part}" if piece else part
+        if len(piece) >= 12:
+            yield piece
+            piece = ""
+    if piece:
+        yield piece
+    yield from sentences
+
+
 class _Take:
     """One recording, from start to its "idle"."""
     def __init__(self):
         self.end = threading.Event()       # finish recording
         self.drop = False                  # ...and throw it away
+        self.patience = GIVE_UP            # seconds to wait for the first word
+        self.pause = PAUSE                 # seconds of quiet that end it
         self.writing = False               # the mic is closed, Whisper is working
         self.over = False                  # "idle" has been sent; say nothing more
         self.thread: threading.Thread | None = None
@@ -187,7 +204,8 @@ class Voice:
     def listening(self) -> bool:
         return self._take is not None
 
-    def start(self, source: Iterable[np.ndarray] | None = None) -> bool:
+    def start(self, source: Iterable[np.ndarray] | None = None, patience: float = GIVE_UP,
+              pause: float = PAUSE) -> bool:
         """Start listening. False if it already is. `source` replaces the mic in tests."""
         self.hush()                        # or it would hear itself
         last = self._take
@@ -197,6 +215,7 @@ class Voice:
             if self._closed or self._take is not None:
                 return False
             take = self._take = _Take()
+            take.patience, take.pause = patience, pause
             take.thread = threading.Thread(target=self._listen, args=(take, source), daemon=True)
             take.thread.start()
             return True
@@ -273,7 +292,7 @@ class Voice:
                     shown = time.monotonic()
                     loud = float(np.sqrt((audio[-1] ** 2).mean()))
                     self._emit("level", round(min(1.0, max(0.0, (20 * math.log10(loud + 1e-6) + 60) / 50)), 2))
-                if take.end.is_set() or total > LONGEST * RATE:
+                if take.end.is_set() or total > (LONGEST + take.patience) * RATE:
                     break
                 if self._vad is None or total - checked < RATE // 4:
                     continue
@@ -283,9 +302,9 @@ class Voice:
                 hits = np.flatnonzero(self._vad(recent).ravel() >= SPEECH)
                 if len(hits):
                     spoke_at = total - (len(recent) - (int(hits[-1]) + 1) * WINDOW)
-                if spoke_at is not None and total - spoke_at > PAUSE * RATE:
+                if spoke_at is not None and total - spoke_at > take.pause * RATE:
                     break
-                if spoke_at is None and total > GIVE_UP * RATE:
+                if spoke_at is None and total > take.patience * RATE:
                     break
             if hasattr(blocks, "close"):
                 blocks.close()             # let go of the mic before the slow part
@@ -347,7 +366,7 @@ class Voice:
         def prepare():
             try:
                 self._load_mouth()
-                for sentence in _sentences(tokens):
+                for sentence in _quick_start(_sentences(tokens)):
                     if not current():
                         return
                     if words := speakable(sentence):
@@ -425,6 +444,12 @@ def serve(args) -> None:
     pieces: queue.Queue | None = None      # the answer being read, while it is written
     skip = False                           # after hush, ignore the rest of that answer
 
+    def number(order, name, usual):
+        try:
+            return min(60.0, max(.5, float(order[name])))
+        except (KeyError, TypeError, ValueError):
+            return usual
+
     def finish_pieces():
         nonlocal pieces
         if pieces is not None:
@@ -455,7 +480,9 @@ def serve(args) -> None:
             voice.hush()
             finish_pieces()
             if do == "start":
-                voice.start()
+                voice.start(patience=number(order, "wait", GIVE_UP), pause=number(order, "pause", PAUSE))
+                if order.get("answer"):    # it will be answered aloud, so have the voice ready
+                    threading.Thread(target=voice._load_mouth, daemon=True).start()
         elif do == "stop":
             voice.stop()
         elif do == "cancel":

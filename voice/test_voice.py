@@ -70,6 +70,9 @@ def names():
 stream = iter(["Hello the", "re, this is one. An", "d two", "! Pi is 3.14 today.\n", "- last"])
 check("sentences are split as they arrive",
       [s.strip() for s in v._sentences(stream)] == ["Hello there, this is one.", "And two! Pi is 3.14 today.", "- last"])
+check("only the first sentence is split at its commas",
+      list(v._quick_start(iter(["Tomorrow is Saturday, 26 December.", "Bring a coat, and a hat."])))
+      == ["Tomorrow is Saturday,", "26 December.", "Bring a coat, and a hat."] and list(v._quick_start(iter([]))) == [])
 check("code, links and marks are not spoken",
       v.speakable("## **Hi** [docs](http://x.y) see https://a.b/c `x` | y 😀") == "Hi docs see a link x y"
       and v.speakable("```py\nprint(1)\n```") == "")
@@ -117,6 +120,9 @@ reset(); voice.start(blocks(np.concatenate([speech, hiss(30)]), live=True)); tim
 again = voice.start(blocks(np.concatenate([speech, hiss(3)]))); wait("idle"); wait("idle")
 check("cancel then start at once works while recording",
       again and names() == ["listening", "idle", "listening", "transcribing", "text", "idle"], str(names()))
+
+reset(); voice.start(blocks(np.concatenate([hiss(10), speech, hiss(3)])), patience=20, pause=1); wait("idle")
+check("a conversation can wait longer for the first word", "text" in names(), str(names()))
 
 # ---- speech out ----
 def tokens():

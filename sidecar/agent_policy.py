@@ -260,6 +260,33 @@ def _judge_app(ctx: Context, tool: str, args: dict) -> Verdict:
     return verdict
 
 
+# Commands that delete, send or switch off, by name. Like the rest here it catches honest
+# mistakes, not every possible way to do it.
+_FINAL_COMMAND = re.compile(
+    r"(?<![\w.-])(remove-\w+|uninstall-\w+|clear-(content|disk|recyclebin|eventlog|itemproperty)|ri|rm|rmdir|rd|del|erase"
+    r"|format-volume|format(\.com)?\s+[a-z]:|diskpart|sdelete|cipher|shutdown|(stop|restart)-computer|reg(\.exe)?\s+delete"
+    r"|git\s+(reset|clean|push)|send-mailmessage)(?![\w-])"
+    r"|\.delete\(|::delete|deletefile|deletedirectory|rmtree|os\.(remove|unlink)|\.unlink\("
+    r"|-method\s+[\"']?(post|put|patch|delete)", re.IGNORECASE)
+
+
+def spoken_question(tool: str, args: dict, verdict: Verdict) -> str:
+    """In a spoken conversation words can be misheard, so what can't be undone is read back
+    first, at every level. Returns the question, or nothing when none is needed."""
+    if tool in APP_TOOLS and verdict.clears and verdict.clears[1]:
+        action, _, text = verdict.target.partition("\n\n")
+        app = action.split("\n")[0].rpartition(" in ")[2]
+        where = action.partition("\nWhere: ")[2]
+        return f"I'm about to send this in {app}, in the window {where}: {' '.join(text.split())[:300]}. Shall I? Say yes or no."
+    command = str(args.get("command", ""))
+    if tool == "powershell" and _FINAL_COMMAND.search(command):
+        names = re.findall(r"[^\\/\"'\s;|(){}=,]+\.\w{1,5}(?![\w\\/(])|(?<=[\\/])[^\\/\"';|(){}]+(?=[\"'])", command)
+        about = ", ".join(dict.fromkeys(n.strip() for n in names[:4]))
+        return ("I'm about to run a command that can't be undone" + (f", about {about}" if about else "")
+                + ". It's on the screen. Shall I? Say yes or no.")
+    return ""
+
+
 def judge(ctx: Context, tool: str, args: dict) -> Verdict:
     try:
         verdict = _judge(ctx, tool, args if isinstance(args, dict) else {})

@@ -6,6 +6,8 @@ import time
 import unittest
 from pathlib import Path
 
+sys.modules["llama_cpp"] = None  # not needed here, and slow to load
+
 import voice_api
 
 STAND_IN = """
@@ -49,6 +51,17 @@ class VoiceTest(unittest.TestCase):
     def test_orders_arrive_whole(self):
         self.voice.order({"do": "say", "text": "Caf\u00e9\nnext \"line\""})
         self.assertEqual(self.wait("got")["text"], "Caf\u00e9\nnext \"line\"")
+
+    def test_the_voice_page_can_start_a_conversation(self):
+        whole, manager = voice_api.voice, voice_api.manager
+        voice_api.talk._order, voice_api.installed = self.voice.order, lambda: True
+        manager.state, before = lambda: {"usable": True}, manager.state
+        try:
+            self.assertEqual(voice_api.talking(voice_api.TalkOrder(do="tap"))["phase"], "starting")
+            self.assertEqual(self.wait("got")["do"], "start")
+            self.assertEqual(voice_api.talking(voice_api.TalkOrder(do="end"))["phase"], "off")
+        finally:
+            manager.state, voice_api.talk._order = before, whole.order
 
     def test_leftover_orders_do_not_start_it(self):
         self.voice.order({"do": "say_end"}, start=False)

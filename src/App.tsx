@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatInput } from "./components/ChatInput";
 import { ChatMessage } from "./components/ChatMessage";
 import { AgentView } from "./components/agent/AgentView";
+import { VoiceView } from "./components/VoiceView";
 import { LatestButton } from "./components/LatestButton";
 import { useStickToBottom } from "./hooks/useStickToBottom";
-import { ChatGlyph, GearGlyph, OrbitGlyph, PanelGlyph } from "./components/Glyphs";
+import { ChatGlyph, GearGlyph, MicGlyph, OrbitGlyph, PanelGlyph } from "./components/Glyphs";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { OrbitChart } from "./components/OrbitChart";
 import { WindowControls } from "./components/WindowControls";
@@ -93,12 +94,21 @@ export default function App() {
   // On unless switched off: without it the model works problems out in the answer itself, and gets more wrong.
   const [think, setThink] = useState<boolean>(() => localStorage.getItem("thinkFirst") !== "false");
   const [searchingQuery, setSearchingQuery] = useState<string | null>(null);
-  const [view, setView] = useState<"chat" | "agent">("chat");
+  const [view, setView] = useState<"chat" | "voice" | "agent">("chat");
   const [openRun, setOpenRun] = useState<string | null>(null);
   const [theme, setTheme] = useTheme();
   const still = useStill();
   useCalmMotion(still);
-  const { state: agent, run, refresh: refreshAgent } = useAgent(openRun, view === "agent", still);
+
+  // Spoken words wait in the message box, and the answer to them is read aloud.
+  const spokenRef = useRef(false);
+  const voice = useVoice((text) => {
+    spokenRef.current = true;
+    setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
+  });
+  const { state: voiceState, cancel: cancelVoice, talk, converse } = voice;
+  const talking = talk.phase !== "off";
+  const { state: agent, run, refresh: refreshAgent } = useAgent(view === "voice" ? talk.run || null : openRun, view !== "chat", still);
 
   // Chime when the agent starts waiting for an answer.
   const waiting = agent?.runs.filter((r) => r.status === "waiting") ?? [];
@@ -109,17 +119,11 @@ export default function App() {
     lastQuestions.current = questions;
   }, [questions]);
 
-  // Spoken words wait in the message box, and the answer to them is read aloud.
-  const spokenRef = useRef(false);
-  const voice = useVoice((text) => {
-    spokenRef.current = true;
-    setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-  });
-  const { state: voiceState, cancel: cancelVoice } = voice;
   useEffect(() => {
-    // The mic is only for chat, so it never stays on out of sight.
+    // Each mic belongs to its own page, so none stays on out of sight.
     if (view !== "chat" && (voiceState === "starting" || voiceState === "listening")) cancelVoice();
-  }, [view, voiceState, cancelVoice]);
+    if (view !== "voice" && talking) void converse("end");
+  }, [view, voiceState, cancelVoice, talking, converse]);
   const changeInput = (text: string) => {
     if (!text.trim()) spokenRef.current = false;
     setInput(text);
@@ -542,7 +546,7 @@ export default function App() {
     if (id) setOpenRun(id);
   };
 
-  const railButton = (id: "chat" | "agent", label: string, icon: React.ReactNode, badge?: React.ReactNode) => (
+  const railButton = (id: "chat" | "voice" | "agent", label: string, icon: React.ReactNode, badge?: React.ReactNode) => (
     <button type="button" onClick={() => setView(id)} aria-current={view === id ? "page" : undefined}
       className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
         view === id ? "bg-ink text-paper" : "text-ink-2 hover:bg-shade hover:text-ink"}`}>
@@ -554,6 +558,7 @@ export default function App() {
     <div className="paper flex h-screen overflow-hidden text-ink" data-still={still || undefined}>
       <nav aria-label="Main" className="relative z-20 flex w-16 shrink-0 flex-col border-r border-ink">
         {railButton("chat", "Chat", <ChatGlyph />)}
+        {railButton("voice", "Voice", <MicGlyph />)}
         {railButton("agent", "Agent", <OrbitGlyph />,
           questions > 0
             ? <span className="stamp absolute right-1.5 top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-red px-1 text-[11px] font-bold text-sheet" aria-label={`${questions} waiting for you`}>{questions}</span>
@@ -573,7 +578,7 @@ export default function App() {
             <button type="button" onClick={() => setShowSidebar((s) => !s)} aria-expanded={showSidebar} aria-label="Chat history" title="Chat history" className="icon-btn"><PanelGlyph /></button>
           )}
           <h1 className="wide pointer-events-none min-w-0 flex-1 truncate text-[15px]">
-            {view === "agent" ? "Agent" : messages.length ? activeChat?.title : ""}
+            {view === "agent" ? "Agent" : view === "voice" ? "Voice" : messages.length ? activeChat?.title : ""}
           </h1>
           <p className="pointer-events-none flex min-w-0 items-center gap-2 text-[13px] text-ink-2" role="status">
             {ready ? <span className="h-2 w-2 shrink-0 rounded-full bg-ink" /> : health?.status === "error" ? <span className="h-2 w-2 shrink-0 rounded-full bg-red" /> : <span className="orbiter"><i /></span>}
@@ -592,7 +597,9 @@ export default function App() {
           </p>
         )}
 
-        {view === "agent" ? (
+        {view === "voice" ? (
+          <VoiceView talk={talk} level={voice.level} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
+        ) : view === "agent" ? (
           <AgentView state={agent} run={run} openRun={openRun} onOpen={setOpenRun} refresh={refreshAgent} />
         ) : (
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
