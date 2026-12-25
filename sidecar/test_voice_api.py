@@ -2,12 +2,14 @@
 
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
+import agent
 import voice_api
 
 STAND_IN = """
@@ -51,6 +53,24 @@ class VoiceTest(unittest.TestCase):
     def test_orders_arrive_whole(self):
         self.voice.order({"do": "say", "text": "Caf\u00e9\nnext \"line\""})
         self.assertEqual(self.wait("got")["text"], "Caf\u00e9\nnext \"line\"")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_a_file_in_use_does_not_stop_a_task(self):
+        folder = Path(self.folder.name)
+        before, agent.RUNS = agent.RUNS, folder
+        try:
+            run = agent.Run(agent.Manager(), {"id": "a", "steps": []})
+            run.touch()
+            with open(folder / "a.json", "rb"):  # in use for good: no error, and nothing left behind
+                run.step("text", text="one")
+                run.touch()
+            self.assertEqual(list(folder.glob("*.tmp")), [])
+            busy = open(folder / "a.json", "rb")
+            threading.Timer(0.1, busy.close).start()  # in use for a moment: saved
+            run.touch()
+            self.assertEqual(agent._read_json(folder / "a.json", {})["steps"][0]["text"], "one")
+        finally:
+            agent.RUNS = before
 
     def test_settings(self):
         styles = voice_api.VOICE / "models" / "supertonic" / "voice_styles"

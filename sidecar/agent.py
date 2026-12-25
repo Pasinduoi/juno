@@ -137,7 +137,15 @@ def _write_json(path: Path, data: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(f".{uuid.uuid4().hex[:6]}.tmp")
     temp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-    os.replace(temp, path)
+    for wait in (0.02, 0.05, 0.1, 0.2, 0.4, 0):
+        try:
+            os.replace(temp, path)
+            return
+        except PermissionError:  # another program, such as a virus scanner, has it open for a moment
+            if not wait:
+                temp.unlink(missing_ok=True)
+                raise
+            time.sleep(wait)
 
 
 def _read_json(path: Path, default):
@@ -208,7 +216,11 @@ class Run:
         if save or _now() - self._saved > 5:
             self._saved = _now()
             with self.manager.lock:
-                _write_json(RUNS / f"{self.data['id']}.json", self.data)
+                try:
+                    _write_json(RUNS / f"{self.data['id']}.json", self.data)
+                except OSError as exc:  # the task goes on, and the next step saves it all again
+                    self._saved = 0
+                    print(f"Task not saved this time: {type(exc).__name__}", file=sys.stderr)
 
     def step(self, kind: str, **values) -> dict:
         step = {"id": uuid.uuid4().hex[:8], "kind": kind, "at": _now(), **values}
@@ -599,6 +611,8 @@ class Manager:
             folder.mkdir(parents=True, exist_ok=True)
         self.settings.update(_read_json(DATA / "settings.json", {}))
         self.schedules = _read_json(DATA / "schedules.json", [])
+        for path in RUNS.glob("*.tmp"):  # half-finished saves
+            path.unlink(missing_ok=True)
         for path in RUNS.glob("*.json"):
             data = _read_json(path, None)
             if not isinstance(data, dict) or "id" not in data:
