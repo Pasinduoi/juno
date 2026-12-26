@@ -34,7 +34,8 @@ def specks(shape, seed, soft=0.45):
 
 
 def jupiter(size: int, lines: int, film: bool = False) -> Image.Image:
-    """`film` shades it with grain, for the home screen. The icon stays plain."""
+    """`film` shades it with grain and makes the red spot a storm that the clouds stream around, for the
+    home screen. The icon stays plain."""
     s = size * 2  # drawn at double size, then smoothed down
     y, x = np.mgrid[0:s, 0:s] / (s - 1) * 2 - 1
     x, y = x / 0.985, y / 0.985
@@ -63,13 +64,29 @@ def jupiter(size: int, lines: int, film: bool = False) -> Image.Image:
     tone = np.clip(0.10 + 0.52 * belts + texture + 0.95 * dark**1.5, 0.02, 0.985)
 
     # Engraving: every line follows a latitude and swells where the tone is darker.
-    phase = np.abs(((band_lat + 0.012 * noise(lon * 14, lat * 20, 5)) / np.pi * lines) % 1 - 0.5) * 2
+    flow = band_lat + 0.012 * noise(lon * 14, lat * 20, 5)
+    if film:
+        # Streamlines around an oval: calm close to it, with the wake curling on one side.
+        push = np.where(spot > 1, 1 / np.maximum(spot, 1) ** 2, 1)
+        calm = np.exp(-((spot / 2.1) ** 4))
+        wake = np.exp(-(((spot_x + 2.6) / 1.5) ** 2) - (spot_y / 0.9) ** 2)
+        centre = np.radians(23)
+        flow = flow * (1 - calm) + lat * calm
+        flow = centre + (flow - centre) * (1 - push) + 0.03 * wake * noise(lon * 22, lat * 26, 9, 3)
+    phase = np.abs((flow / np.pi * lines) % 1 - 0.5) * 2
     ink = phase < tone
     ink |= (np.abs(r2 - 0.995) < 0.006)
     inside = r2 <= 1
     in_spot = (spot < 1) & inside
     rings = np.abs((spot * 7 + 0.5 * np.arctan2(spot_y, spot_x) / np.pi) % 1 - 0.5) * 2
     red = in_spot & (rings < np.clip(0.55 + 0.5 * dark, 0, 0.95))
+    if film:
+        # The storm: two arms wind inwards, uneven like the cloud lines, and thin out at its rim.
+        turn = np.arctan2(spot_y, spot_x)
+        wobble = 0.16 * noise(spot_x * 2.2, spot_y * 2.2, 12, 3)
+        arms = np.abs((spot * 3.1 + wobble + turn / np.pi) % 1 - 0.5) * 2
+        weight = np.clip(0.80 - 0.42 * spot**3 + 0.10 * noise(spot_x * 3, spot_y * 3, 4, 2), 0.12, 0.95)
+        red = in_spot & ((arms < weight) | (spot < 0.2))
 
     out = np.zeros((s, s, 4), np.uint8)
     out[inside] = (*LIGHT, 255)  # solid, so orbits can pass behind
