@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
-import type { VoiceControls } from "../lib/voice";
+import { VOICE_SAVED, type VoiceControls } from "../lib/voice";
 import { KeyInput } from "./KeyInput";
+import { Switch } from "./Switch";
 
-interface Choices { voice: string; speed: number; updates: boolean; talk_key: string; stop_key: string }
+interface Choices { voice: string; speed: number; updates: boolean; wake: boolean; talk_key: string; stop_key: string }
 interface Saved extends Choices { voices: string[]; keys_taken: string[] }
 
 const SAMPLE = "Hi, I'm Juno. Tell me what you need, and I'll get on with it.";
@@ -27,7 +28,7 @@ export function VoiceSettings({ controls }: { controls: VoiceControls }) {
     setError("");
     // One after another, so a slower earlier save can't undo a later one.
     saving.current = saving.current.then(() => api<Saved>("/voice/settings", "PUT", part))
-      .then((now) => setSaved((s) => s && { ...s, keys_taken: now.keys_taken }), (e) => { setSaved(before); setError(e instanceof Error ? e.message : "Couldn't save. Try again."); });
+      .then((now) => { setSaved((s) => s && { ...s, keys_taken: now.keys_taken }); window.dispatchEvent(new Event(VOICE_SAVED)); }, (e) => { setSaved(before); setError(e instanceof Error ? e.message : "Couldn't save. Try again."); });
   };
   const busy = controls.talk.phase !== "off" || !["off", "speaking"].includes(controls.state);
   const hear = async () => {
@@ -67,6 +68,11 @@ export function VoiceSettings({ controls }: { controls: VoiceControls }) {
 
       <button type="button" onClick={hear} disabled={busy} className="btn mt-7">{controls.state === "speaking" ? "Hear it again" : "Hear it"}</button>
       {busy && <p className="mt-2 text-[13px] text-ink-2">End the conversation first.</p>}
+
+      <div className="mt-9">
+        <Switch title="Say “Juno” to start" on={saved.wake} onChange={(wake) => change({ wake })}
+          about={saved.wake ? "The mic is always on while Juno is open. Only what follows the name is used, and nothing is saved." : "Call Juno by name, from any app."} />
+      </div>
 
       <h4 className="mt-9 text-[14px] font-bold">Hotkeys</h4>
       <p className="mb-3 mt-1 text-[14px] text-ink-2">They work in every app while Juno is open. Stop makes Juno quiet, turns the mic off and stops what it's doing.</p>

@@ -145,7 +145,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {category === "voice" && (
               <>
-                <Heading title="Voice" about="How Juno sounds when it reads aloud, in the Voice tab and in Chat." />
+                <Heading title="Voice" about="How Juno sounds, and how you call it." />
                 {open && <VoiceSettings controls={voice} />}
               </>
             )}

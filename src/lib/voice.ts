@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiFetch } from "./api";
 
+/** Sent in the window when Settings has saved a voice setting. */
+export const VOICE_SAVED = "juno-voice-saved";
+
 export type VoiceState = "off" | "starting" | "listening" | "transcribing" | "speaking";
 
 interface VoiceEvent { event: string; text?: string; value?: number | string; message?: string }
