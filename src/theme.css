@@ -172,7 +172,9 @@
 .chart { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
 .chart > * { position: absolute; }
 /* A still picture from scripts/make-art.py, at its own size so the specks stay sharp. */
-.grain { position: absolute; inset: 0; pointer-events: none; opacity: .09; background: url("./assets/grain.webp") 0 0 / 512px 512px; }
+/* It jumps ten times a second, like film. Only the finished picture moves, so nothing is drawn again. */
+.grain { position: absolute; inset: 0 -512px -512px 0; pointer-events: none; opacity: .09; background: url("./assets/grain.webp") 0 0 / 512px 512px; will-change: transform; animation: grain 1.6s step-end infinite; }
+@keyframes grain { 0% { transform: translate(-0px, -0px); } 6.25% { transform: translate(-331px, -154px); } 12.5% { transform: translate(-404px, -49px); } 18.75% { transform: translate(-74px, -96px); } 25% { transform: translate(-126px, -228px); } 31.25% { transform: translate(-47px, -136px); } 37.5% { transform: translate(-296px, -429px); } 43.75% { transform: translate(-210px, -508px); } 50% { transform: translate(-437px, -321px); } 56.25% { transform: translate(-476px, -464px); } 62.5% { transform: translate(-370px, -306px); } 68.75% { transform: translate(-254px, -184px); } 75% { transform: translate(-307px, -506px); } 81.25% { transform: translate(-120px, -428px); } 87.5% { transform: translate(-168px, -350px); } 93.75% { transform: translate(-431px, -40px); } }
 @keyframes orbit { from { transform: rotate(0deg) translateY(var(--r)); } to { transform: rotate(360deg) translateY(var(--r)); } }
 .moon { border-radius: 50%; background: var(--color-ink); box-shadow: 0 0 0 4px var(--color-paper); will-change: transform; animation: orbit linear infinite; }
 .craft { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--color-red); will-change: transform; }
