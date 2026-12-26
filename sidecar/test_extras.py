@@ -11,6 +11,7 @@ sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
 
 import lamps
+from agent_desktop import hidden_parts
 from agent_policy import Context, judge
 from hotkeys import Hotkeys, parse
 from reminders import Reminders, spoken, when
@@ -173,6 +174,17 @@ class RuleTest(unittest.TestCase):
             self.assertIn(verdict.decision, (screen, "deny"))  # deny: a password manager is in front
             self.assertEqual(judge(ctx, "lights", {"on": False}).target, "Lamp, off")
             self.assertEqual(judge(ctx, "remind", {"text": "tea"}).decision, "allow")
+
+    def test_private_windows_are_blacked_out_on_every_monitor(self):
+        left, right = (-100, 0, 0, 100), (0, 0, 100, 100)
+        secret, app = "a password manager", ""
+        black = lambda monitor, *windows: (lambda m: sum(m.convert("L").getdata()) // 255 if m else 0)(hidden_parts(monitor, list(windows)))  # noqa: E731
+        vault = ((-20, 10, 30, 20), "Vault", secret, False)  # across both monitors
+        self.assertEqual((black(left, vault), black(right, vault)), (200, 300))
+        cover = ((0, 0, 100, 100), "Browser", app, False)
+        self.assertEqual(black(right, cover, vault), 0)       # a window in front hides it already
+        self.assertEqual(black(right, vault, cover), 300)     # behind it, that doesn't help
+        self.assertEqual(black(right, (*cover[:3], True), vault), 300)  # nor does a see-through one
 
 
 if __name__ == "__main__":

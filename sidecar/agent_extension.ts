@@ -49,7 +49,7 @@ export default function (pi: ExtensionAPI) {
         const answer = await ask(ctx, "tool", { tool: name, input: params }, signal);
         if (answer.error) throw new Error(answer.error);
         const content: any[] = [{ type: "text", text: String(answer.text) }];
-        if (answer.image) content.push({ type: "image", data: answer.image, mimeType: "image/jpeg" });
+        for (const data of answer.images ?? (answer.image ? [answer.image] : [])) content.push({ type: "image", data, mimeType: "image/jpeg" });
         return { content, details: {} };
       },
     });
@@ -99,7 +99,7 @@ export default function (pi: ExtensionAPI) {
     }));
   tool("press_keys", "Press one key or shortcut in the current window, such as enter, esc, tab or ctrl+k.",
     Type.Object({ keys: Type.String(), times: Type.Optional(Type.Number()) }));
-  tool("see_screen", "See a picture of the user's whole screen. For 'look at this' or 'what's on my screen'.", Type.Object({}));
+  tool("see_screen", "See a picture of each of the user's monitors. For 'look at this' or 'what's on my screen'.", Type.Object({}));
   tool("remind", "Remind the user out loud later, or set a timer. Without text it lists the reminders.",
     Type.Object({
       text: Type.Optional(Type.String({ description: "What to say then, such as: call mum" })),

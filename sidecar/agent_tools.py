@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from agent_desktop import APP_TOOLS, NOTE, DesktopError, screen_picture
+from agent_desktop import APP_TOOLS, NOTE, DesktopError, screen_pictures
 from agent_policy import Context, is_private, resolve
 from lamps import LAMPS, LampError
 from search import search_web
@@ -179,10 +179,10 @@ def run_tool(ctx: Context, tool: str, args: dict) -> str | dict:
         return trash_file(resolve(args["path"], base))
     if tool == "see_screen":
         try:
-            front, picture = screen_picture()
+            shown, pictures = screen_pictures()
         except DesktopError as exc:
             raise ToolError(str(exc)) from exc
-        return {"text": f"{NOTE}The user's screen now, with {front} in front. For the exact words in that window, use see_window.", "image": picture}
+        return {"text": f"{NOTE}The user's screen now. {shown} Black areas are private. For the exact words in a window, use see_window.", "images": pictures}
     if tool == "remind":
         if args.get("remove"):
             return ctx.reminders.remove(str(args["remove"]))

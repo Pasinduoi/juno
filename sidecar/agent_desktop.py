@@ -131,8 +131,7 @@ if os.name == "nt":
     _gdi.CreateCompatibleBitmap.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
     _gdi.SelectObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
     _gdi.BitBlt.argtypes = [ctypes.c_void_p, *[ctypes.c_int] * 4, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
-    _user.MonitorFromWindow.argtypes, _user.MonitorFromWindow.restype = [ctypes.c_void_p, wintypes.DWORD], ctypes.c_void_p
-    _user.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    _user.EnumDisplayMonitors.argtypes = [ctypes.c_void_p] * 4
     _gdi.GetDIBits.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT, wintypes.UINT,
                                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
 
@@ -228,8 +227,8 @@ def _refusal(process: str) -> str:
     return ""
 
 
-def _capture(hwnd: int | None, w: int, h: int, draw, width: int) -> str:
-    """A picture as base64 JPEG. `draw` puts it into the memory it is given."""
+def _capture(hwnd: int | None, w: int, h: int, draw, width: int, hide=lambda: []) -> str:
+    """A picture as base64 JPEG. `draw` puts it into the memory it is given; what `hide` marks is painted black."""
     from PIL import Image
 
     source = _user.GetWindowDC(hwnd)
@@ -247,6 +246,9 @@ def _capture(hwnd: int | None, w: int, h: int, draw, width: int) -> str:
         _gdi.DeleteDC(memory)
         _user.ReleaseDC(hwnd, source)
     image = Image.frombuffer("RGB", (w, h), pixels, "raw", "BGRX", 0, 1)
+    for mask in hide():
+        image = image.copy()
+        image.paste((0, 0, 0), (0, 0), mask)
     if w > width:
         image = image.resize((width, round(h * width / w)), Image.LANCZOS)
     out = io.BytesIO()
@@ -254,27 +256,86 @@ def _capture(hwnd: int | None, w: int, h: int, draw, width: int) -> str:
     return base64.b64encode(out.getvalue()).decode()
 
 
+def _private(process: str) -> str:
+    """What a window is, if a picture of the screen may not show it: password managers and sign-in windows."""
+    what = next((w for name, w in _OFF_LIMITS.items() if process == name or process.startswith(name + " ")), "")
+    return "" if what in ("Juno itself", "Claude") else what
+
+
 def screen_in_front() -> tuple[str, str]:
     """Why the screen may not be seen now, if so, and what the user has in front."""
     hwnd = _user.GetForegroundWindow()
     process = _process(hwnd) if hwnd else ""
-    what = next((w for name, w in _OFF_LIMITS.items() if process == name or process.startswith(name + " ")), "")
-    blocked = f"This is {what}, which the agent may not see." if what and what not in ("Juno itself", "Claude") else ""
-    return blocked, f"“{_title(hwnd)}” ({_app_name(process)})" if process else "nothing"
+    what = _private(process)
+    return f"This is {what}, which the agent may not see." if what else "", _named(hwnd, process) if process else "nothing"
 
 
-def screen_picture() -> tuple[str, str]:
-    """What is in front, and a picture of the screen it is on."""
+def _named(hwnd: int, process: str) -> str:
+    return f"“{_title(hwnd)}” ({_app_name(process)})"
+
+
+def _monitors() -> list[tuple[int, int, int, int]]:
+    """The rectangle of every monitor, from left to right."""
+    found: list[tuple[int, int, int, int]] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.RECT), ctypes.c_void_p)
+    def each(_monitor, _dc, rect, _):
+        r = rect.contents
+        found.append((r.left, r.top, r.right, r.bottom))
+        return True
+
+    _user.EnumDisplayMonitors(None, None, each, None)
+    return sorted(found)
+
+
+def _on_screen() -> list[tuple[tuple[int, int, int, int], str, str, bool]]:
+    """Every open window, the front one first: where it is, its name, why it is private, and whether it is see-through."""
+    out = []
+    for hwnd in _windows():
+        rect = wintypes.RECT()
+        if _user.IsIconic(hwnd) or ctypes.windll.dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(hwnd), 9, ctypes.byref(rect), 16):
+            continue
+        process = _process(hwnd)
+        out.append(((rect.left, rect.top, rect.right, rect.bottom), _named(hwnd, process), _private(process),
+                    bool(_user.GetWindowLongW(hwnd, -20) & 0x80020)))
+    return out
+
+
+def hidden_parts(monitor: tuple[int, int, int, int], windows: list) -> object | None:
+    """A mask of what may not be seen on this monitor: private windows, where nothing solid covers them."""
+    from PIL import Image
+
+    left, top, right, bottom = monitor
+    mask = Image.new("1", (right - left, bottom - top))
+    for (l, t, r, b), _name, private, clear in reversed(windows):  # from the back to the front
+        box = (max(l, left) - left, max(t, top) - top, min(r, right) - left, min(b, bottom) - top)
+        if box[0] < box[2] and box[1] < box[3] and (private or not clear):
+            mask.paste(1 if private else 0, box)
+    return mask if mask.getbbox() else None
+
+
+def screen_pictures() -> tuple[str, list[str]]:
+    """What is on every monitor, in words, and a picture of each."""
     Desktop._check_unlocked()
     blocked, front = screen_in_front()
     if blocked:
         raise DesktopError(blocked)
     _user.SetThreadDpiAwarenessContext(-4)  # real pixels, also when Windows makes things bigger
-    info = (ctypes.c_long * 10)(40)
-    _user.GetMonitorInfoW(_user.MonitorFromWindow(_user.GetForegroundWindow(), 2), info)
-    left, top, right, bottom = info[1:5]
-    w, h = right - left, bottom - top
-    return front, _capture(None, w, h, lambda memory, screen: _gdi.BitBlt(memory, 0, 0, w, h, screen, left, top, 0x40CC0020), _SCREEN_WIDTH)
+    monitors, lines, pictures = _monitors(), [], []
+    for i, (left, top, right, bottom) in enumerate(monitors):
+        w, h = right - left, bottom - top
+        before = _on_screen()
+        copy = lambda memory, screen: _gdi.BitBlt(memory, 0, 0, w, h, screen, left, top, 0x40CC0020)  # noqa: B023, E731
+        # Looked up before and after, so a window that opens in between is hidden too.
+        picture = _capture(None, w, h, copy, _SCREEN_WIDTH, lambda: [
+            m for m in (hidden_parts((left, top, right, bottom), seen) for seen in (before, _on_screen())) if m])  # noqa: B023
+        pictures.append(picture)
+        here = [name for (l, t, r, b), name, private, clear in before
+                if not private and not clear and left <= (l + r) // 2 < right and top <= (t + b) // 2 < bottom]
+        if len(monitors) > 1:
+            place = ("Left", "Right")[i] if len(monitors) == 2 and monitors[0][0] != monitors[1][0] else f"Number {i + 1} from the left"
+            lines.append(f"Picture {i + 1}: {place} monitor, showing {here[0] if here else 'the desktop'}.")
+    return " ".join([*lines, f"The user is working in {front}."]), pictures
 
 
 def _app_name(process: str) -> str:

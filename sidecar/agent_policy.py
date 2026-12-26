@@ -247,7 +247,7 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
         if blocked:
             return Verdict("deny", blocked)
         if ctx.level != "full":
-            return Verdict("ask", "The agent takes one picture of your screen.", f"Screen, with {front} in front", key="screen")
+            return Verdict("ask", "The agent takes one picture of each of your monitors.", f"Screen, with {front} in front", key="screen")
         return Verdict("allow", "", front)
 
     # Harmless and easy to undo, so these don't ask at any level.
