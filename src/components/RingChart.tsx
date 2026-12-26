@@ -57,6 +57,7 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
     const el = canvas.current!;
     const g = el.getContext("2d")!;
     const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const large = window.matchMedia("(min-width: 1300px) and (min-height: 900px)");  // theme.css makes it bigger then
     const planet = new Image();
     const heard: number[] = [];          // the loudness of the last second, newest first, 60 a second
     let loud = 0, red = 0, work = 0, inward = true, last = 0, frame = 0;
@@ -116,7 +117,7 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
     };
 
     const draw = (t: number) => {
-      const size = window.devicePixelRatio || 1;
+      const size = (window.devicePixelRatio || 1) * (large.matches ? 1.25 : 1);
       if (el.width !== Math.round(W * size)) { el.width = Math.round(W * size); el.height = Math.round(H * size); }
       g.setTransform(size, 0, 0, size, (W / 2) * size, (H / 2) * size);
       g.clearRect(-W / 2, -H / 2, W, H);
@@ -165,15 +166,15 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
     <div className="chart" aria-hidden>
       <svg className="fade pointer-events-none" width="2400" height="2000" viewBox="-1200 -1000 2400 2000" style={{ left: -1200, top: -1000 }}>
         <g stroke="var(--color-rule)" fill="none">
-          <path d="M-1200 0H1200M0-1000V1000" />
+          <path d="M-1200 0H1200M0-1000V215" />
           <g transform={`rotate(${TILT})`}>
-            <path strokeDasharray="7 7" d="M0-1000V1000" />
+            <path strokeDasharray="7 7" d="M0-1000V215" />
             {MOONS.map((m) => <ellipse key={m.name} strokeDasharray="3 3" rx={m.r} ry={m.r * OPEN} />)}
           </g>
         </g>
         <g stroke="var(--color-ink)">
           {[-560, -420, -280].map((n) => <path key={n} d={`M${n - 5} -205h10M${n} -210v10`} />)}
-          {[140, 280].map((n) => <path key={n} d={`M${n - 5} 230h10M${n} 225v10`} />)}
+          {[140, 280].map((n) => <path key={n} d={`M${n - 5} 200h10M${n} 195v10`} />)}
         </g>
       </svg>
       <canvas ref={canvas} className="fade max-w-none" style={{ width: W, height: H, left: -W / 2, top: -H / 2 }} />
