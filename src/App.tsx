@@ -565,7 +565,24 @@ export default function App() {
   );
 
   return (
-    <div className="paper flex h-screen overflow-hidden text-ink" data-still={still || undefined}>
+    <div className="paper flex h-screen flex-col overflow-hidden text-ink" data-still={still || undefined}>
+      {/* Also the window's title bar: drag it to move Juno, double-click to maximise. The
+          text lets clicks through, because only the marked element itself can be dragged. */}
+      <header data-tauri-drag-region className={`relative z-10 flex h-14 shrink-0 select-none items-center border-b border-rule ${isTauri() ? "pr-[154px]" : "pr-4"}`}>
+        <div className="pointer-events-none flex w-16 shrink-0 justify-center">
+          {view === "chat" && (
+            <button type="button" onClick={() => setShowSidebar((s) => !s)} aria-expanded={showSidebar} aria-label="Chat history" title="Chat history" className="icon-btn pointer-events-auto"><PanelGlyph /></button>
+          )}
+        </div>
+        <h1 className="wide pointer-events-none min-w-0 flex-1 truncate px-4 text-[15px]">
+          {view === "agent" ? "Agent" : view === "voice" ? "Voice" : messages.length ? activeChat?.title : ""}
+        </h1>
+        <p className="pointer-events-none flex min-w-0 items-center gap-2 text-[13px] text-ink-2" role="status">
+          {ready ? <span className="h-2 w-2 shrink-0 rounded-full bg-ink" /> : health?.status === "error" ? <span className="h-2 w-2 shrink-0 rounded-full bg-red" /> : <span className="orbiter"><i /></span>}
+          <span className="truncate">{statusMessage}</span>
+        </p>
+      </header>
+      <div className="flex min-h-0 flex-1">
       <nav aria-label="Main" className="relative z-20 flex w-16 shrink-0 flex-col border-r border-ink">
         {railButton("chat", "Chat", <ChatGlyph />)}
         {railButton("voice", "Voice", <MicGlyph />)}
@@ -581,21 +598,6 @@ export default function App() {
       </nav>
 
       <div className="relative flex min-w-0 flex-1 flex-col">
-        {/* Also the window's title bar: drag it to move Juno, double-click to maximise. The
-            text lets clicks through, because only the marked element itself can be dragged. */}
-        <header data-tauri-drag-region className={`relative z-10 flex h-14 shrink-0 select-none items-center gap-3 border-b border-rule pl-4 ${isTauri() ? "pr-[154px]" : "pr-4"}`}>
-          {view === "chat" && (
-            <button type="button" onClick={() => setShowSidebar((s) => !s)} aria-expanded={showSidebar} aria-label="Chat history" title="Chat history" className="icon-btn"><PanelGlyph /></button>
-          )}
-          <h1 className="wide pointer-events-none min-w-0 flex-1 truncate text-[15px]">
-            {view === "agent" ? "Agent" : view === "voice" ? "Voice" : messages.length ? activeChat?.title : ""}
-          </h1>
-          <p className="pointer-events-none flex min-w-0 items-center gap-2 text-[13px] text-ink-2" role="status">
-            {ready ? <span className="h-2 w-2 shrink-0 rounded-full bg-ink" /> : health?.status === "error" ? <span className="h-2 w-2 shrink-0 rounded-full bg-red" /> : <span className="orbiter"><i /></span>}
-            <span className="truncate">{statusMessage}</span>
-          </p>
-        </header>
-
         {view === "chat" && waiting.length > 0 && (
           <button type="button" onClick={() => goAgent(waiting[0].id)} className="rise relative z-10 flex items-center gap-3 bg-red px-5 py-2 text-left text-[14px] text-sheet hover:bg-red-deep">
             <span className="min-w-0 flex-1 truncate"><b>The agent needs your OK</b> for: {waiting[0].task}</span><span className="font-semibold underline underline-offset-4">Review</span>
@@ -675,6 +677,7 @@ export default function App() {
             </div>
           </div>
         )}
+      </div>
       </div>
 
       {isTauri() && <WindowControls />}

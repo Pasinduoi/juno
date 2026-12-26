@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw Juno's artwork: the engraved Jupiter, the light around it, the film grain and the app icon.
+"""Draw Juno's artwork: the engraved Jupiter, the film grain and the app icon.
 
 The paper background comes from make-paper.py.
 
@@ -14,10 +14,6 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 INK, RED, PAPER, LIGHT = (22, 21, 19), (200, 32, 26), (233, 230, 223), (243, 241, 236)
-EMBER = (244, 122, 84)
-# From faint to fierce, on the night sheet and on bone paper.
-NIGHT = [(120, 26, 18), (205, 58, 40), (240, 98, 66), (248, 152, 108), (252, 208, 170), (255, 240, 218)]
-DAY = [(236, 150, 110), (232, 104, 66), (218, 62, 40), (200, 32, 26), (168, 22, 16)]
 
 
 def noise(u, v, seed, octaves=4):
@@ -35,12 +31,6 @@ def specks(shape, seed, soft=0.45):
     n = np.random.default_rng(seed).standard_normal(shape)
     n = n + soft * (np.roll(n, 1, 0) + np.roll(n, 1, 1) + np.roll(n, (1, 1), (0, 1)))
     return n / n.std()
-
-
-def ramp(t, colors):
-    """The colour at t (0-1) on an even scale of colours."""
-    at = np.linspace(0, 1, len(colors))
-    return np.stack([np.interp(t, at, [c[i] for c in colors]) for i in range(3)], -1)
 
 
 def jupiter(size: int, lines: int, film: bool = False) -> Image.Image:
@@ -90,52 +80,11 @@ def jupiter(size: int, lines: int, film: bool = False) -> Image.Image:
         # Grain as coarse as one pixel on the screen, where the planet is shown at half its size.
         grain = np.kron(specks((s // 4 + 1, s // 4 + 1), 21), np.ones((4, 4)))[:s, :s]
         rgb = out[..., :3].astype(float)
-        # Daylight warms and breaks up towards the night side.
+        # Daylight breaks up towards the night side.
         day = np.clip(light * 1.5 + 0.16 * grain, 0, 1)[..., None]
-        rgb = INK + (rgb - INK) * day**0.8 * (1 - (1 - day) * np.array([0.0, 0.45, 0.6]))
-        # The light of Juno's pass catches the upper right edge.
-        edge = np.clip((r2 - 0.62) / 0.38, 0, 1) ** 2.2 * np.clip(0.80 * x - 0.45 * y + 0.12, 0, 1)
-        edge = np.clip(edge * (1.05 + 0.5 * grain), 0, 1)[..., None]
-        rgb = rgb + (np.array(EMBER) - rgb) * edge * 0.95
+        rgb = INK + (rgb - INK) * day**0.8
         out[..., :3] = np.clip(rgb, 0, 255)
     return Image.fromarray(out).resize((size, size), Image.LANCZOS)
-
-
-# The orbit as OrbitChart.tsx draws it, with the planet in the middle.
-A, E, TILT = 440, 0.6, -38
-GLOW = (1500, 1500)
-
-
-def glow(dark: bool) -> Image.Image:
-    """The light along Juno's orbit: fierce where it dives past the planet, gone far out.
-    One pixel here is one on the screen, or the grain would blur."""
-    w, h = GLOW
-    y, x = np.mgrid[0:h, 0:w].astype(float)
-    x, y = x - w / 2, y - h / 2
-    t = np.radians(TILT)
-    x, y = x * np.cos(t) + y * np.sin(t), -x * np.sin(t) + y * np.cos(t)
-    r, turn = np.hypot(x, y) + 1e-6, np.arctan2(y, x)
-    path = A * (1 - E * E) / (1 + E * np.cos(turn))        # how far out the orbit is in this direction
-    off = r - path                                         # pixels outside it
-    near = ((1 + np.cos(turn)) / 2)
-    # Threads of light that run along the orbit.
-    threads = sum(a * np.sin(off / d + p + 1.3 * np.sin(turn * 1.5 + p)) for d, a, p in ((23, .5, 1), (11, .3, 4), (5.2, .22, 2), (2.6, .14, 5)))
-    width = 22 + 104 * near**1.5
-    outside = np.exp(-np.clip(off, 0, None) / width * 1.25)
-    inside = np.exp(-np.clip(-off, 0, None) / (12 + 70 * near))
-    light = np.where(off > 0, outside, inside) * (near**3 * 1.02 + 0.10 * near**0.5)
-    light *= 1 + 0.75 * threads * np.exp(-np.abs(off) / 150)
-    light += 0.15 * near**2 * np.exp(-((r / 400) ** 2))      # a wide haze
-    border = np.minimum.reduce([np.mgrid[0:h, 0:w][1], w - 1 - np.mgrid[0:h, 0:w][1], np.mgrid[0:h, 0:w][0], h - 1 - np.mgrid[0:h, 0:w][0]])
-    light = np.clip(light, 0, 1.15) * np.clip(border / 200, 0, 1)
-    grain = specks((h, w), 33)
-    rough = 0.2 if dark else 0.3
-    smooth, light = np.clip(light, 0, 1), np.clip(light * (1 + rough * grain) + 0.09 * grain * np.sqrt(np.clip(light, 0, 1)), 0, 1)
-    rgb = ramp(light, NIGHT if dark else DAY)
-    tint = np.stack([specks((h, w), 40 + i) for i in range(3)], -1)   # colour film grain isn't grey
-    rgb = np.clip(rgb + 11 * tint, 0, 255)
-    alpha = np.clip((0.45 * smooth + 0.55 * light) * 1.7 if dark else light * 1.25, 0, 1) * 255
-    return Image.fromarray(np.dstack([rgb, alpha]).astype(np.uint8))
 
 
 def grain(size=512) -> Image.Image:
@@ -177,8 +126,6 @@ if __name__ == "__main__":
     assets.mkdir(parents=True, exist_ok=True)
     (ROOT / "build").mkdir(exist_ok=True)
     jupiter(600, 46, film=True).save(assets / "jupiter.webp", quality=86, method=6)
-    glow(True).save(assets / "glow-dark.webp", quality=62, method=6)
-    glow(False).save(assets / "glow.webp", quality=62, method=6)
     grain().save(assets / "grain.webp", lossless=True, method=6)
     icon().save(ROOT / "build" / "app-icon.png")
-    print("Wrote jupiter.webp, glow.webp, glow-dark.webp, grain.webp and app-icon.png")
+    print("Wrote jupiter.webp, grain.webp and app-icon.png")

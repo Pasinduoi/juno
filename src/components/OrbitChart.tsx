@@ -45,7 +45,6 @@ export const OrbitChart = memo(function OrbitChart() {
 
   return (
     <div className="chart" aria-hidden>
-      <div className="glow fade" />
       <svg className="fade pointer-events-none" width="2400" height="2000" viewBox="-1200 -1000 2400 2000" style={{ left: -1200, top: -1000 }}>
         <g stroke="var(--color-rule)" fill="none">
           <path d="M-1200 0H1200M0-1000V1000" />
