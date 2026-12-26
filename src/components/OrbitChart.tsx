@@ -22,8 +22,6 @@ const LAP = 36_000;
 const FAR = { x: -A * (1 + E) * Math.cos(TILTED), y: -A * (1 + E) * Math.sin(TILTED) };
 /** Dots that follow the craft, this many milliseconds apart. */
 const TRAIL = 22, GAP = 110;
-/** The Great Red Spot in jupiter.webp, from the planet's middle. */
-const SPOT = { x: -44, y: 32, edge: -72 };
 
 /** Places the craft by Kepler's law, so it races past the planet and drifts far out. */
 function flightPath(): Keyframe[] {
@@ -84,10 +82,6 @@ export const OrbitChart = memo(function OrbitChart() {
         }} />
       ))}
       <img src={jupiter} alt="" width={PLANET} height={PLANET} className="rise max-w-none" style={{ left: -PLANET / 2, top: -PLANET / 2 }} />
-      <svg className="fade pointer-events-none max-md:hidden" width="200" height="20" viewBox="-220 0 200 20" style={{ left: -220, top: SPOT.y - 10, animationDelay: ".9s" }}>
-        <path d={`M-212 10H${SPOT.edge}`} stroke="var(--color-red)" strokeWidth="1.3" />
-      </svg>
-      <span className="note fade whitespace-nowrap max-md:hidden" style={{ left: -218, top: SPOT.y - 8, transform: "translateX(-100%)", animationDelay: ".9s" }}>Great Red Spot</span>
       <span className="note fade whitespace-nowrap max-[1500px]:hidden" style={{ left: FAR.x + 14, top: FAR.y - 20, animationDelay: "1.1s" }}>Juno 33 d</span>
       {MOONS.map((m, i) => (
         <span key={m.name} className="note fade whitespace-nowrap px-1 max-md:hidden" style={{
