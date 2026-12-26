@@ -70,7 +70,7 @@ def summary(data: dict) -> str:
         if short and len(short) + len(sentence) > 200:
             break
         short = f"{short} {sentence}".strip()
-    return f"Your task is finished. {short[:300]}".strip()
+    return short[:300].strip() or "That's done."
 
 
 class Talk:

@@ -83,7 +83,7 @@ export function VoiceSettings({ controls }: { controls: VoiceControls }) {
 
       <label className="mt-7 flex items-start gap-3 text-[14px]">
         <input type="checkbox" checked={saved.updates} onChange={(e) => change({ updates: e.target.checked })} className="mt-1 size-4 accent-red" />
-        <span><b>Say when a task is finished</b><br />Only for tasks that take over a minute, or need your OK.</span>
+        <span><b>Speak up about tasks</b><br />Reads out the result of a task that took over a minute, and says when one needs your OK.</span>
       </label>
       {(error || controls.note) && <p role="alert" className="mt-4 text-[14px] text-red-deep">{error || controls.note}</p>}
     </>

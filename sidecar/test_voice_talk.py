@@ -305,7 +305,8 @@ class Conversation(unittest.TestCase):
         self.assertEqual(self.orders[-1], "start")
 
     def test_what_is_said_about_a_finished_task(self):
-        self.assertEqual(summary({"status": "done", "result": "**Saved** 3 files.\n\n" + "Long. " * 90})[:38], "Your task is finished. Saved 3 files. ")
+        self.assertEqual(summary({"status": "done", "result": "**Saved** 3 files.\n\n" + "Long. " * 90})[:15], "Saved 3 files. ")
+        self.assertEqual(summary({"status": "done", "result": ""}), "That's done.")
         self.assertLess(len(summary({"status": "done", "result": "word " * 900})), 330)
         self.assertEqual(summary({"status": "stopped", "result": "x"}), "")
 

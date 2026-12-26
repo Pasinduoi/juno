@@ -110,8 +110,11 @@ class VoiceTest(unittest.TestCase):
             for name, seconds, status in (("long", 90, "done"), ("short", 5, "done"), ("stopped", 90, "stopped")):
                 manager.runs[name] = agent.Run(manager, {"id": name, "started": 100, "finished": 100 + seconds, "status": status, "result": "Saved it."})
                 voice_api._on_agent(name, "done")
+            # A quick reply in a conversation that began long ago is not a long task.
+            manager.runs["reply"] = agent.Run(manager, {"id": "reply", "started": 100, "working_since": 1900, "finished": 1905, "status": "done", "result": "Hi."})
+            voice_api._on_agent("reply", "done")
             voice_api._on_reminder({"text": "tea"}, False)
-            self.assertEqual(said, ["Your task is finished. Saved it.", "Reminder: tea."])
+            self.assertEqual(said, ["Saved it.", "Reminder: tea."])
         finally:
             talk.announce, voice_api.installed = whole
             manager.runs.clear()

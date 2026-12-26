@@ -33,7 +33,7 @@ UNUSED_SECONDS = 10 * 60
 _KEEP_ALIVE = 3  # seconds; also how soon a closed window is noticed
 
 _VOICES = [f"{kind}{n}" for kind in "FM" for n in range(1, 6)]
-LONG_TASK = 60  # seconds of work after which the end of a task is worth saying out loud
+LONG_TASK = 60  # seconds of work on the latest message after which the end of a task is worth saying out loud
 
 router = APIRouter(prefix="/voice")
 
@@ -209,7 +209,7 @@ def _on_agent(run: str, kind: str, text: str = "") -> None:
     data = manager.runs[run].data if run in manager.runs else {}
     if kind == "ask":
         talk.announce("A task needs your OK. It's on the screen.")
-    elif (data.get("finished") or 0) - (data.get("started") or 0) >= LONG_TASK and (words := summary(data)):
+    elif (data.get("finished") or 0) - (data.get("working_since") or data.get("started") or 0) >= LONG_TASK and (words := summary(data)):
         talk.announce(words)
 
 

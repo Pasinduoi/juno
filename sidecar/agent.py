@@ -280,7 +280,7 @@ class Run:
     # ── running ───────────────────────────────────────────────────────
 
     def execute(self, message: str) -> None:
-        self.data.update(status="running", started=self.data.get("started") or _now(),
+        self.data.update(status="running", started=self.data.get("started") or _now(), working_since=_now(),
                          finished=None, error="", result="")
         self.touch()
         try:
