@@ -152,6 +152,10 @@
 /* ── The chart on the home screen ─────────────────────────────────── */
 .chart { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
 .chart > * { position: absolute; }
+/* Still pictures from scripts/make-art.py, shown at their own size so the grain stays sharp. */
+.chart > .glow { left: -750px; top: -750px; width: 1500px; height: 1500px; background: url("./assets/glow.webp"); }
+[data-theme="dark"] .chart > .glow { background-image: url("./assets/glow-dark.webp"); }
+.grain { position: absolute; inset: 0; pointer-events: none; opacity: .09; background: url("./assets/grain.webp") 0 0 / 512px 512px; }
 @keyframes orbit { from { transform: rotate(0deg) translateY(var(--r)); } to { transform: rotate(360deg) translateY(var(--r)); } }
 .moon { border-radius: 50%; background: var(--color-ink); box-shadow: 0 0 0 4px var(--color-paper); will-change: transform; animation: orbit linear infinite; }
 .craft { width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px; border-radius: 50%; background: var(--color-red); will-change: transform; }

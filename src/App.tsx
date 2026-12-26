@@ -633,6 +633,7 @@ export default function App() {
                     <Wordmark onHereticChange={setHereticActive} />
                     <p className="rise mt-4 font-serif text-[22px] italic leading-tight" style={{ animationDelay: ".3s" }}>A closed loop, a digital ghost.</p>
                   </div>
+                  <div className="grain" />
                 </div>
               )}
               <div className={`relative flex min-h-0 flex-1 flex-col ${messages.length ? "" : "pointer-events-none"}`}>

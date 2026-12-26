@@ -45,6 +45,7 @@ export const OrbitChart = memo(function OrbitChart() {
 
   return (
     <div className="chart" aria-hidden>
+      <div className="glow fade" />
       <svg className="fade pointer-events-none" width="2400" height="2000" viewBox="-1200 -1000 2400 2000" style={{ left: -1200, top: -1000 }}>
         <g stroke="var(--color-rule)" fill="none">
           <path d="M-1200 0H1200M0-1000V1000" />
@@ -69,8 +70,8 @@ export const OrbitChart = memo(function OrbitChart() {
       ))}
       <img src={jupiter} alt="" width={PLANET} height={PLANET} className="rise max-w-none" style={{ left: -PLANET / 2, top: -PLANET / 2 }} />
       {MOONS.map((m, i) => (
-        <span key={m.name} className="note fade whitespace-nowrap bg-paper px-1" style={{
-          left: (m.width / 2) * Math.cos(-0.5 - i * 0.14) + 4, top: (m.width / 2) * Math.sin(-0.5 - i * 0.14) - 8, animationDelay: `${0.5 + i * 0.12}s`,
+        <span key={m.name} className="note fade whitespace-nowrap px-1 max-md:hidden" style={{
+          left: (m.width / 2) * Math.cos(1.66) - 4, top: (m.width / 2) * Math.sin(1.66) - 17, transform: "translateX(-100%)", animationDelay: `${0.5 + i * 0.12}s`,
         }}>{m.name} {m.days} d</span>
       ))}
       <div ref={craft} className="craft" />
