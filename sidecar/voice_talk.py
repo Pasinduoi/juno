@@ -5,6 +5,9 @@ Every conversation is one agent task, and shows up in the Agent tab like any oth
 
 With free flow on, the mic also stays open while Juno works or talks ("guard"), so you can
 talk over it. With free flow off, the mic is only ever open on your turn.
+
+With the wake word on, voice.py waits for "Juno" while no conversation is going on. It reports
+"waking" as soon as it hears the name and "woken" with the rest of the sentence.
 """
 
 from __future__ import annotations
@@ -48,7 +51,7 @@ class Talk:
     """Phases: off, starting, listening, writing (speech to text), working, speaking."""
 
     def __init__(self, order: Callable[..., None], manager, tell: Callable[[dict], None],
-                 flow: Callable[[], bool] = lambda: False) -> None:
+                 flow: Callable[[], bool] = lambda: False, usable: Callable[[], bool] = lambda: True) -> None:
         self._order, self._manager, self._tell_window = order, manager, tell
         self._lock = threading.RLock()
         self.phase, self.run, self.heard, self.note = "off", "", "", ""
@@ -67,6 +70,8 @@ class Talk:
         self._asked = False  # the mic was opened for the answer to its question
         self._news: list[str] = []  # waits for a moment when nobody is talking
         self._chat_voice = False  # the chat is using the voice program
+        self._waking = False  # its name was heard, and the rest of the sentence is coming
+        self._usable = usable
 
     def state(self) -> dict:
         return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note}
@@ -81,7 +86,7 @@ class Talk:
         """The big mic: starts, finishes what is being said, or interrupts Juno to say something."""
         with self._lock:
             if self.phase == "listening":
-                if not self._hearing:
+                if not self._hearing and not self._waking:
                     self._order({"do": "stop"})
             elif self.phase == "off" and self._chat_voice:
                 self._order({"do": "cancel"})
@@ -117,7 +122,7 @@ class Talk:
             if self.phase == "off":
                 return
             self._reading, self._next, self._skip_idle, self.note = "", "", False, note
-            self._hearing = False
+            self._hearing = self._waking = False
             self._show("off")
             for do in ("cancel", "hush", "say_end"):
                 self._order({"do": do}, start=False)
@@ -176,6 +181,21 @@ class Talk:
             kind = event.get("event")
             if kind in ("level", "ready", "mood"):
                 return False
+            if kind == "waking":
+                if self.phase == "off" and not self._chat_voice:
+                    if self._usable():
+                        self._waking, self._quiet, self.note = True, 0, ""
+                        self._show("listening")
+                        self._manager.prepare(self.run)
+                    else:
+                        self._order({"do": "cancel"})
+                        self.announce("One moment, the model is still loading.")
+                return True
+            if kind == "woken":
+                if self._waking:
+                    self._waking = False
+                    self._woken(event.get("called", False), event.get("text", ""))
+                return True
             if self.phase == "off":
                 if kind in ("listening", "transcribing", "speaking"):
                     self._chat_voice = True
@@ -207,6 +227,15 @@ class Talk:
             elif kind == "idle":
                 self._on_idle()
             return True
+
+    def _woken(self, called: bool, text: str) -> None:
+        if not called:
+            self.end()
+        elif text:
+            self._muted = self._live
+            self._say_to_agent(text)
+        else:
+            self._start_turn()
 
     def _after_nothing(self) -> None:
         """It sounded as if you were talking, but you weren't: go on where it was."""

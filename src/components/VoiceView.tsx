@@ -35,23 +35,37 @@ const FLOW_HINTS: Partial<typeof HINTS> = {
   working: "Just talk to add something.", speaking: "Talk over Juno whenever you like.",
 };
 
-/** The switch that lets you talk over Juno. */
-function useFlow() {
-  const [flow, setFlow] = useState(false);
+interface Switches { flow: boolean; wake: boolean }
+
+/** The switches for talking over Juno and for calling it by name. */
+function useSwitches() {
+  const [on, setOn] = useState<Switches>({ flow: false, wake: false });
   const [error, setError] = useState("");
-  useEffect(() => { api<{ flow: boolean }>("/voice/settings").then((s) => setFlow(s.flow), () => {}); }, []);
-  const change = (next: boolean) => {
-    setFlow(next);
+  useEffect(() => { api<Switches>("/voice/settings").then((s) => setOn({ flow: s.flow, wake: s.wake }), () => {}); }, []);
+  const change = (name: keyof Switches, next: boolean) => {
+    setOn((s) => ({ ...s, [name]: next }));
     setError("");
-    api("/voice/settings", "PUT", { flow: next }).catch((e) => { setFlow(!next); setError(e instanceof Error ? e.message : "Couldn't save. Try again."); });
+    api("/voice/settings", "PUT", { [name]: next }).catch((e) => {
+      setOn((s) => ({ ...s, [name]: !next }));
+      setError(e instanceof Error ? e.message : "Couldn't save. Try again.");
+    });
   };
-  return { flow, change, error };
+  return { on, change, error };
+}
+
+function Switch({ title, about, on, onChange }: { title: string; about: string; on: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <label className="flex cursor-pointer items-center gap-3 text-[14px]">
+      <input type="checkbox" role="switch" checked={on} onChange={(e) => onChange(e.target.checked)} className="switch" />
+      <span><b>{title}</b><br /><span className="text-ink-2">{about}</span></span>
+    </label>
+  );
 }
 
 /** Talking with the agent out loud: one big mic, and what is being said. */
 export function VoiceView({ talk, level, mood, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
   const { phase } = talk;
-  const { flow, change: changeFlow, error: flowError } = useFlow();
+  const { on: { flow, wake }, change, error: switchError } = useSwitches();
   const on = phase !== "off";
   const queued = phase === "working" && run?.status === "queued";
   const step = run?.steps.at(-1);
@@ -80,7 +94,7 @@ export function VoiceView({ talk, level, mood, converse, run, agent, ready, inst
         </div>
 
         <div role="status">
-          <h2 className="font-serif text-[34px] leading-tight">{asking && phase !== "listening" ? "I need your OK" : TITLES[phase]}</h2>
+          <h2 className="font-serif text-[34px] leading-tight">{asking && phase !== "listening" ? "I need your OK" : wake && !on ? "Say “Juno”, or press the mic" : TITLES[phase]}</h2>
           <p className="mx-auto mt-1 min-h-[21px] max-w-md truncate whitespace-normal text-[14px] text-ink-2">{!ready && !on ? "The model is still loading." : now}</p>
           {talk.note && <p className="rise mt-2 text-[14px] font-semibold text-red-deep">{talk.note}</p>}
         </div>
@@ -107,11 +121,13 @@ export function VoiceView({ talk, level, mood, converse, run, agent, ready, inst
           </section>
         )}
 
-        <label className="mt-8 flex cursor-pointer items-center gap-3 text-left text-[14px]">
-          <input type="checkbox" role="switch" checked={flow} onChange={(e) => changeFlow(e.target.checked)} className="switch" />
-          <span><b>Free flow</b><br /><span className="text-ink-2">{flow ? "The mic stays on during a conversation, so you can talk over Juno. Works best with headphones." : "Talk over Juno while it works or answers."}</span></span>
-        </label>
-        {flowError && <p role="alert" className="mt-2 text-[14px] text-red-deep">{flowError}</p>}
+        <div className="mt-8 flex w-full max-w-md flex-col gap-4 text-left">
+          <Switch title="Say “Juno” to start" on={wake} onChange={(next) => change("wake", next)}
+            about={wake ? "The mic is always on while Juno is open. Only what follows the name is used, and nothing is saved." : "Call Juno by name, from any app."} />
+          <Switch title="Free flow" on={flow} onChange={(next) => change("flow", next)}
+            about={flow ? "The mic stays on during a conversation, so you can talk over Juno. Works best with headphones." : "Talk over Juno while it works or answers."} />
+        </div>
+        {switchError && <p role="alert" className="mt-2 text-[14px] text-red-deep">{switchError}</p>}
 
         {agent && <p className="note mt-6">Permission: {LEVELS[agent.settings.level].name}. Change it in Settings.</p>}
       </div>

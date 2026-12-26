@@ -334,6 +334,7 @@ async def chat(request: ChatRequest) -> StreamingResponse:
             detail=load_state["error"] or "Model is not ready",
         )
 
+    agent_manager.needed()
     messages = [m.model_dump() for m in request.messages]
     system = request.system
     temperature = request.temperature

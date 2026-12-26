@@ -339,6 +339,11 @@ def get_chat_profile() -> str:
     return _chat_profile
 
 
+def busy() -> bool:
+    """Whether the chat is answering."""
+    return _lock.locked()
+
+
 def cancel_generation() -> None:
     _cancel_flag.set()
 

@@ -12,7 +12,7 @@ Open this folder in Claude Code and say: **"Set up Juno for me."** The steps are
 |---|---|
 | Model (about 20 GB) | [Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF), version UD-IQ4_XS |
 | Agent engine | [Pi](https://pi.dev), version 1.11.0 |
-| Voice (optional) | [faster-whisper-base.en](https://huggingface.co/Systran/faster-whisper-base.en) and [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) |
+| Voice (optional) | [Parakeet 0.6B v2](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v2-onnx), [faster-whisper-base.en](https://huggingface.co/Systran/faster-whisper-base.en) and [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) |
 | Faster engine (optional) | [Strata](https://github.com/Niko1221/Strata/releases) |
 
 It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is uncensored, and the agent starts with full access to the PC without asking, so pick **Ask first** in Settings, Agent, until you trust it.
@@ -31,12 +31,23 @@ It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is u
 
 Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`. Tests: `python sidecar/test_agent_policy.py`.
 
+## Memory
+
+The agent remembers what you tell it to ("remember that I take oat milk"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. See, edit and delete everything in **Settings, Memory**, where you can also stop it saving.
+
+- It is all plain text on your PC, in `~/.juno/memory`: `cues.md` is a short list that the agent always gets, and `topics/` and `skills/` hold one small file for each line in it.
+- `sidecar/memory.py` picks the files by the words in your message, without the model: two at most, and only a few lines in a spoken conversation, because every 100 tokens take the engine about a quarter of a second to read. The list sits in the fixed part of the instructions, which the engine reads once.
+- `sidecar/memory_review.py` looks back at a finished task when Juno has been idle for two minutes, and stops as soon as you need it. The model only suggests; code decides. It sees your words and which steps were taken, never what a page, file or app said.
+- Passwords, keys and card numbers are refused, and so is anything about permissions. These are filters, so have a look at the list now and then.
+- Tests: `sidecar/test_memory.py`.
+
 ## Voice
 
 **The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Press the mic to interrupt, say "goodbye" or press End to stop. The mic also goes off after a minute without a word.
 
 - **Hotkeys** work from any app while Juno is open: Ctrl+Alt+J talks, Ctrl+Alt+K stops everything. Change them in Settings, Voice.
-- **Free flow** (the switch in the Voice tab) keeps the mic open while Juno works and talks, so you can talk over it. It takes its own voice out of what the mic hears; headphones make that surest. With the switch off, the mic is only open on your turn.
+- **The wake word** (the switch "Say “Juno” to start" in the Voice tab, off at first): say "Juno, what's the weather?" from any app. The mic is then always on while Juno is open. The sound is checked on this PC, and everything that doesn't start with the name is dropped.
+- **Free flow** (the switch in the Voice tab) keeps the mic open while Juno works and talks, so you can talk over it. It takes its own voice out of what the mic hears; headphones make that surest. With both switches off, the mic is only open on your turn.
 - **A small Juno** stays on top of other windows while you talk outside the Voice tab, so you always see that the mic is on.
 - **Things to ask:** "look at my screen", "remind me in 20 minutes", or the lights at home if you have a Philips Hue Bridge (the first time, press its round button).
 - Juno says so when a task of over a minute ends, or needs your OK.
@@ -49,7 +60,7 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 - Nothing leaves this PC because of the voice, and recordings are never saved.
 - The voice, its speed and the hotkeys are in **Settings, Voice**.
 - While you talk, `Manager.prepare` in `sidecar/agent.py` already starts the agent and lets the model read its instructions, so the first answer comes sooner.
-- `voice/voice.py` does the work as its own program in `~/.juno/voice`: listening on the processor, speaking on the graphics card (about 0.5 GB), or on the processor when the card can't be used. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs up to about 1.8 GB of memory.
+- `voice/voice.py` does the work as its own program in `~/.juno/voice`: listening on the processor, speaking on the graphics card (about 0.5 GB), or on the processor when the card can't be used. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs about 1.6 to 2.3 GB of memory, and up to 2.7 GB while it changes voices. Waiting for the wake word takes about 0.75 GB.
 - Setting it up: step 5 in [CLAUDE.md](CLAUDE.md). Tests: `voice/test_voice.py` (with the Python in `~/.juno/voice/env`), `sidecar/test_voice_talk.py` and `sidecar/test_voice_api.py`.
 
 ## Dark mode

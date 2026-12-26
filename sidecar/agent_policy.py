@@ -56,6 +56,9 @@ _SIGN_IN_NAME = re.compile(
 _RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$", re.IGNORECASE)
 
 
+_MEMORY_FILES = re.compile(r"\.juno\b.{0,80}?(\bmemory\b|\*)|\bcues\.md\b", re.IGNORECASE | re.DOTALL)
+
+
 @dataclass
 class Context:
     """The parts of a run that the rules depend on."""
@@ -229,6 +232,8 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
         command = str(args.get("command", ""))
         if not command.strip():
             return Verdict("deny", "A command is needed.")
+        if _MEMORY_FILES.search(command):  # by hand, it would get around the checks
+            return Verdict("deny", "Juno's memory is changed with the memory tool, not with commands.")
         if ctx.level != "full":
             return Verdict("ask", "Commands run with your full access to this PC.", command)
         return Verdict("allow", "", command)
@@ -247,6 +252,8 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
     # Harmless and easy to undo, so these don't ask at any level.
     if tool == "remind":
         return Verdict("allow", "", str(args.get("text") or "Look at the reminders")[:300])
+    if tool == "memory":  # agent.py checks what may be saved; it can't reach any other file
+        return Verdict("allow", "", " ".join(str(args.get(k)) for k in ("do", "name", "text") if args.get(k))[:300])
     if tool == "lights":
         parts = (args.get("name") or "All lights", {True: "on", False: "off"}.get(args.get("on")), args.get("scene"), args.get("colour"),
                  f"{args['brightness']}%" if args.get("brightness") is not None else None)

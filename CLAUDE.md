@@ -47,7 +47,7 @@ npm install --prefix "$HOME\.juno\pi" --ignore-scripts @earendil-works/pi-coding
 
 Check: `~/.juno/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js` exists. No account or key is needed; Pi talks to the local model.
 
-### 5. Voice (optional, about 1.2 GB)
+### 5. Voice (optional, about 1.8 GB)
 
 Without this, the Voice tab says that it isn't installed and Chat has no mic. From the project folder:
 
@@ -56,10 +56,13 @@ py -3.12 -m venv "$HOME\.juno\voice\env"
 & "$HOME\.juno\voice\env\Scripts\python.exe" -m pip install --no-deps -r voice\requirements.lock.txt
 Copy-Item voice\voice.py, voice\test_voice.py "$HOME\.juno\voice"
 hf download Systran/faster-whisper-base.en config.json model.bin tokenizer.json vocabulary.txt --local-dir "$HOME\.juno\voice\models\whisper"
+hf download istupakov/parakeet-tdt-0.6b-v2-onnx config.json vocab.txt encoder-model.int8.onnx decoder_joint-model.int8.onnx --local-dir "$HOME\.juno\voice\models\parakeet"
 hf download Supertone/supertonic-3 --include "onnx/*" "voice_styles/*" "LICENSE" --local-dir "$HOME\.juno\voice\models\supertonic"
 ```
 
 `--no-deps` matters: the list is complete, and without it pip also installs the plain `onnxruntime`, which breaks the graphics card version. The voice, Supertonic 3, is under the OpenRAIL-M license, which has rules on use (for example, no impersonating people).
+
+It hears with NVIDIA's Parakeet (CC-BY-4.0 license), and checks short answers it isn't sure of with Whisper. Both are needed: Parakeet alone hears a short "no" as "yeah".
 
 It speaks on the graphics card, using NVIDIA's files from Unsloth Desktop (`CUDA_FILES` in `voice/voice.py`). Without them it uses the processor, which is slower.
 
@@ -91,9 +94,10 @@ https://github.com/Niko1221/Strata (`strata-control-…-windows-x86_64.zip` unde
 
 ## Working on the code
 
-- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_engine_plan.py`, `test_extras.py` (reminders, lights, hotkeys), `test_voice_api.py` and `test_voice_talk.py`.
+- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_memory.py`, `test_engine_plan.py`, `test_extras.py` (reminders, lights, hotkeys), `test_voice_api.py` and `test_voice_talk.py`.
 - Never change the identifier `com.terminal.desktop` or the `terminal_*` storage keys: saved chats are stored under them.
 - Use the colour names in `src/theme.css` (`bg-paper`, `text-ink`), so light and dark mode both work.
 - Only one engine fits on the card. Close Juno before starting another copy of the model.
 - `voice/voice.py` runs from its copy in `~/.juno/voice`, so copy it there after a change.
+- What Juno remembers is in `~/.juno/memory`, outside this folder. Never copy it into the repository.
 - Don't loosen the rules in `sidecar/agent_policy.py` unless the user asks for it.

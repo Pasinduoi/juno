@@ -32,6 +32,10 @@ class AgentSettings(BaseModel):
     level: str
 
 
+class MemorySettings(BaseModel):
+    saving: bool
+
+
 def _try(action: Callable, *args):
     try:
         return action(*args)
@@ -90,6 +94,35 @@ def decide(approval_id: str, body: Decision) -> dict:
 @router.put("/settings")
 def settings(body: AgentSettings) -> dict:
     _try(manager.save_settings, body.folders, body.level)
+    return {"ok": True}
+
+
+@router.get("/memory")
+def memory() -> dict:
+    return _try(manager.memory.items)
+
+
+@router.put("/memory")
+def edit_memory(body: dict) -> dict:
+    _try(manager.memory.edit, body)
+    return _try(manager.memory.items)
+
+
+@router.delete("/memory/{kind}/{file}")
+def delete_memory(kind: str, file: str) -> dict:
+    _try(manager.memory.delete, f"{kind}/{file}")
+    return _try(manager.memory.items)
+
+
+@router.post("/memory/undo/{change_id}")
+def undo_memory(change_id: str) -> dict:
+    _try(manager.memory.undo, change_id)
+    return {"ok": True}
+
+
+@router.put("/memory/saving")
+def memory_saving(body: MemorySettings) -> dict:
+    _try(manager.save_memory_settings, body.saving)
     return {"ok": True}
 
 

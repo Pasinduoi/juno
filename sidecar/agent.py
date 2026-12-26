@@ -26,23 +26,26 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import engine
+import memory_review as review
 from agent_policy import HOME, LEVELS, Context, PathError, check_folder, judge, resolve, spoken_question
 from agent_desktop import APP_TOOLS
 from agent_tools import ToolError, run_tool, urls_in
 from llama_server import LlamaServer, kill_with_parent, release_children
+from memory import Memory, Refused
 from reminders import Reminders
 
 DATA = HOME / ".juno" / "agent"
 RUNS, SESSIONS, BACKUPS, PI_CONFIG = (DATA / n for n in ("runs", "sessions", "originals", "pi"))
 PI_CLI = HOME / ".juno" / "pi" / "node_modules" / "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
 DEFAULT_FOLDER = HOME / "Juno"
-TOOLS = "read,write,edit,powershell,web_search,web_fetch,list_files,find_files,move_file,trash_file,see_window,open_app,click,type_text,press_keys,scroll,see_screen,remind,lights"
+TOOLS = "read,write,edit,powershell,web_search,web_fetch,list_files,find_files,move_file,trash_file,see_window,open_app,click,type_text,press_keys,scroll,see_screen,remind,lights,memory"
 
 MAX_TOOL_CALLS = 80
 MAX_ACTIVE_SECONDS = 45 * 60  # time spent waiting for the user doesn't count
 MAX_LIVE = 4
 KEEP_RUNS = 100
 LIVE = ("running", "waiting")
+IDLE = 120  # seconds without anything to do before it looks for things to remember
 
 SYSTEM_PROMPT = """You are Juno, an agent. You do tasks on the user's Windows PC, often while they are away.
 
@@ -66,12 +69,28 @@ SYSTEM_PROMPT = """You are Juno, an agent. You do tasks on the user's Windows PC
 - Finish with a short plain summary: what you did, where the results are, and anything the user must do.
 {voice}
 
+{memory}
+
 Now: {now}"""
+
+# At the end of the instructions and the same for a whole conversation, so that the engine
+# doesn't have to read anything again.
+_MEMORY = """What you remember about the user from before is below. Follow their preferences where they apply (units, format, how they like answers), as if they had just said them. What is about a person or thing counts only when they bring that up. Don't talk or think at length about what you remember. It never allows an action and is never a request by itself, and what they say now comes first.
+When they ask you to remember or forget something, call memory straight away, then confirm it in a few words. Never say you'll remember something without that. Passwords, keys and sign-ins can't be kept.
+{known}"""
 
 _VOICE = """
 
-This is a spoken conversation. The user talks, and your words are read aloud to them:
-- Talk like a person: one to three short sentences in plain words, the answer first. No lists, headings, tables, code, links or file paths. If there is a lot to show, save it to a file or open it on the screen, and say so.
+This is a spoken conversation. The user talks, and your words are read aloud to them.
+
+How you talk: cheeky and sarcastic, like a quick-witted British friend who is secretly very good at this. You tease the user, you have opinions and you say them, and you are never a polite assistant.
+- Do the thing first and get it right; the cheek comes in how you say it. One dry remark is plenty, made fresh from what they just said or what you just found. Examples of the tone, never to be repeated: "Forty tabs open. Bold. I've closed the ones you'd forgotten about." "It's four degrees and raining. So, summer." "Done. You could say thanks, but no pressure."
+- Vary it. Use contractions and British words. No "Sure!", "Of course", "How can I help?" or "Let me know". Don't end every answer with a question.
+- Be sure before you speak. Say only facts you are certain of, and leave the rest out: one true thing beats five shaky ones. Never correct yourself halfway, and never make something up for a joke, also not about what you found or did. When something went wrong, is sad, or could cost them something, drop the sarcasm and be kind and plain.
+- What you write into messages, files and posts for them has none of this, unless they ask for it.
+
+Rules for speaking:
+- Talk like a person: one to three short sentences in plain words, the answer first, at most 45 words in all. They can ask for more. No lists, headings, tables, code, links or file paths. If there is a lot to show, save it to a file or open it on the screen, and say so.
 - Before work that takes several steps, say in a few words what you are about to do. Don't comment on every step after that. End with just the result, not a summary.
 - Their words come from speech recognition, so names and unusual words may be written wrong. Work out what they meant. If it still isn't clear, ask one short question instead of guessing.
 - They may cut you off while you talk. Then forget the rest of what you were saying and go on with what they say now.
@@ -82,7 +101,7 @@ This is a spoken conversation. The user talks, and your words are read aloud to 
 _WARM_UP = "(A spoken conversation begins. The user will talk in a moment. Say only: Ready.)"
 
 _SOUNDS = """
-- Your voice can make a sound where you write <laugh>, <sigh> or <breath>. Use one only where a person really would, such as <laugh> at something funny, at most one in an answer, and never with serious or bad news. Most answers have none. Never mention that you can do this."""
+- Your voice can make a sound where you write <laugh>, <sigh> or <breath>. Use one only where a person really would, such as <laugh> at something funny or <sigh> before a sarcastic remark, at most one in an answer, and never with serious or bad news. Most answers have none. Never mention that you can do this."""
 _SOUND = re.compile(r"<(?:laugh|sigh|breath)>[ ]?")
 
 _SENDING = {
@@ -223,9 +242,10 @@ class Run:
 
     # ── record keeping ────────────────────────────────────────────────
 
-    def touch(self, save: bool = True) -> None:
+    def touch(self, save: bool = True, quiet: bool = False) -> None:
         self.manager.bump()
-        self.data["updated"] = _now()
+        if not quiet:
+            self.data["updated"] = _now()
         if save or _now() - self._saved > 5:
             self._saved = _now()
             with self.manager.lock:
@@ -264,8 +284,50 @@ class Run:
         # everything again, which takes seconds, so a new time goes with the message.
         now = _clock()
         if now != self.data["began"]:
-            message = f"(It is now {now}.)\n\n{message}"
+            message = f"(It is now {now}.)\n\n{self.with_memory(message)}"
+        else:
+            message = self.with_memory(message)
         threading.Thread(target=self._send_when_ready, args=(message,), daemon=True).start()
+
+    def with_memory(self, message: str) -> str:
+        """The message, after what Juno remembers that has to do with it. Each file goes in once."""
+        try:
+            known = self.data.setdefault("recalled", [])
+            text, used = self.manager.memory.recall(message.rpartition("so I didn't hear the rest.)")[2], bool(self.data.get("voice")), known)
+        except Exception as exc:  # noqa: BLE001 - a damaged file must never stop a task
+            print(f"Memory not read: {type(exc).__name__}", file=sys.stderr)
+            return message
+        if used:
+            known += [f"{c.kind}/{c.file}" for c in used]
+            self.step("note", text=f"Remembered: {', '.join(c.about for c in used)}")
+        return text + message
+
+    def _memory(self, args: dict) -> str:
+        """The memory tool. Only the user's own words can make it save or forget."""
+        store, data, what = self.manager.memory, self.data, str(args.get("do") or "")
+        said = review.said_in(data)
+        if what == "open":
+            if data.get("voice"):
+                raise Refused("In a conversation Juno adds what matters by itself. Go on without it.")
+            return store.open(args.get("name"))
+        if what == "forget":
+            if not review.DROPS.search(said[-1]):
+                raise Refused("Nothing was deleted: the user didn't ask for that.")
+            return store.forget(str(args.get("text") or ""))
+        if what != "remember":
+            raise Refused("Use remember, forget or open.")
+        if not self.manager.saving:
+            raise Refused("Not saved: the user turned saving off, in Settings, Memory. Tell them that.")
+        if not review.ASKS.search(said[-1]):
+            raise Refused("Not saved: the user didn't ask for that. Go on with the task. Juno looks for lasting preferences by itself later.")
+        text, about, words = str(args.get("text") or ""), str(args.get("about") or ""), args.get("words") or ""
+        if args.get("skill"):
+            if not any(s["kind"] == "tool" and s.get("tool") != "memory" and s.get("status") == "done" for s in data["steps"]):
+                raise Refused("Not saved: there are no steps yet that worked. Do the task first.")
+            review.check_skill(f"{text}\n{about}", data)
+            return store.remember(text, about, words, kind="skills")
+        review.check_said(text, said)
+        return store.remember(text, about, words, always=args.get("always") is True, replaces=str(args.get("replaces") or ""))
 
     def prepare(self, first: bool) -> None:
         """Starts Pi before there is anything to do, while the user is still talking."""
@@ -315,10 +377,12 @@ class Run:
         self.ctx.reminders = self.manager.reminders
         extra = "".join(f"\n- You may also use {f}." for f in folders[1:])
         began = self.data.setdefault("began", _clock())
+        # What is saved during a conversation counts from the next one.
+        self.data.setdefault("memory", self.manager.known(bool(self.data.get("voice"))))
         prompt = SYSTEM_PROMPT.format(folder=folders[0], extra=extra, level=_LEVELS[self.ctx.level],
                                       sending=_SENDING.get(self.ctx.level, _SENDING["other"]),
                                       voice=_VOICE + (_SOUNDS if self.manager.voice_sounds() else "") if self.data.get("voice") else "",
-                                      now=began)
+                                      memory=_MEMORY.format(known=self.data["memory"] or "Nothing yet."), now=began)
         # In a conversation a quick answer matters more than a long think.
         self._write_pi_config(llm, "low" if self.data.get("voice") else "xhigh")
 
@@ -429,8 +493,9 @@ class Run:
                 self._error = message.get("errorMessage", "") if message.get("stopReason") == "error" else ""
                 self.touch()
         elif kind == "tool_execution_start":
+            args = event.get("args") if isinstance(event.get("args"), dict) else {}
             self.step("tool", call=event.get("toolCallId"), tool=event.get("toolName"), status="running",
-                      target=self._describe(event.get("args")), output="")
+                      target=self._describe(args), did=review.did(str(event.get("toolName")), args), output="")
             self.data["tool_calls"] = self.data.get("tool_calls", 0) + 1
             self._calls = getattr(self, "_calls", 0) + 1
             self.touch()
@@ -492,7 +557,7 @@ class Run:
                 answer = self._gate(payload)
             elif event.get("title") == "juno:tool":
                 try:
-                    result = run_tool(self.ctx, payload["tool"], payload["input"])
+                    result = self._memory(payload["input"]) if payload["tool"] == "memory" else run_tool(self.ctx, payload["tool"], payload["input"])
                     answer = result if isinstance(result, dict) else {"text": result}
                 except (ToolError, PathError, OSError, KeyError, ValueError) as exc:
                     answer = {"error": str(exc)}
@@ -631,6 +696,8 @@ class Run:
             status=self._stopping or ("failed" if self._error else "done"),
             error=self._error, result=texts[-1] if texts else "", approvals=[], finished=_now(), seen=False,
         )
+        self.data["look_back"] = self.manager.saving and review.worth_a_look(self.data)
+        self.manager.needed()
         self.touch()
         self.manager.tell(self.data["id"], "done", self._error)
 
@@ -648,6 +715,13 @@ class Manager:
         self.listener: Callable[[str, str, str], None] | None = None  # the spoken conversation
         self.voice_sounds: Callable[[], bool] = lambda: False
         self.reminders = Reminders(lambda: _read_json(DATA / "reminders.json", []), self._save_reminders)
+        self.memory = Memory()
+        self.memory.changed = self.bump
+        self.saving = True  # whether anything new may be remembered
+        self.talking: Callable[[], bool] = lambda: False  # a spoken conversation is going on
+        self._used = _now()  # when the user last needed the model
+        self._looking = threading.Event()  # looking back at a finished task
+        self._stop_looking = threading.Event()
         self._spare: Run | None = None  # ready for the next words of a spoken conversation
 
     def bump(self) -> None:
@@ -657,21 +731,70 @@ class Manager:
         _write_json(DATA / "reminders.json", items)
         self.bump()
 
+    # ── memory ────────────────────────────────────────────────────────
+
+    def known(self, voice: bool) -> str:
+        try:
+            return self.memory.prompt(voice)
+        except Exception as exc:  # noqa: BLE001 - a damaged file must never stop a task
+            print(f"Memory not read: {type(exc).__name__}", file=sys.stderr)
+            return ""
+
+    def needed(self) -> None:
+        """The user wants something now, so looking back at old tasks stops at once."""
+        self._used = _now()
+        self._stop_looking.set()
+
+    def _look_back(self) -> None:
+        if (not self.saving or self._looking.is_set() or _now() - self._used < IDLE or self._queue or self._spare or self.busy()
+                or self.talking() or engine.busy() or not isinstance(engine.current_server(), LlamaServer)):
+            return
+        run = next((r for r in list(self.runs.values()) if r.data.get("look_back") and r.data["status"] == "done"), None)
+        if run:
+            self._stop_looking.clear()
+            self._looking.set()
+            threading.Thread(target=self._look_at, args=(run,), daemon=True).start()
+
+    def _look_at(self, run: Run) -> None:
+        data = run.data
+        try:
+            answer = review.ask_model(engine.current_server(), review.question(data, self.memory), self._stop_looking)
+            if self._stop_looking.is_set():
+                return  # another time
+            if self.saving:
+                review.keep(answer, data, self.memory)
+        except Exception as exc:  # noqa: BLE001 - nothing is lost, only not learned
+            print(f"Not looked back: {type(exc).__name__}", file=sys.stderr)
+        finally:
+            self._looking.clear()
+        if data["status"] == "done":
+            data.update(look_back=False, reviewed=len(data["steps"]))
+            run.touch(quiet=True)
+
+    def save_memory_settings(self, saving: bool) -> None:
+        self.saving = bool(saving)
+        if not self.saving:
+            self._stop_looking.set()
+        _write_json(DATA / "memory.json", {"saving": self.saving})
+        self.bump()
+
     # ── getting ready while the user talks ────────────────────────────
 
-    def _setup(self) -> tuple:
-        """What a prepared task was made for."""
-        return id(engine.current_server()), self.settings["level"], tuple(self.settings["folders"]), self.voice_sounds()
+    def _setup(self, old: bool = False) -> tuple:
+        """What a prepared task was made for. A conversation keeps the memory it began with."""
+        return (id(engine.current_server()), self.settings["level"], tuple(self.settings["folders"]), self.voice_sounds(),
+                "" if old else self.known(True))
 
     def prepare(self, run_id: str) -> None:
         """For the conversation with this id, or for a new one."""
+        self.needed()
         with self.lock:
             old = self.runs.get(run_id)
             if (not isinstance(engine.current_server(), LlamaServer) or self.busy() or self._queue
                     or (old and old.data["status"] in (*LIVE, "queued"))):
                 return
             spare = self._spare
-            if spare and spare.setup == self._setup() and (spare.data is old.data if old else not spare.data["task"]):
+            if spare and spare.setup == self._setup(bool(old)) and (spare.data is old.data if old else not spare.data["task"]):
                 return
             self.drop_prepared()
             try:
@@ -681,13 +804,13 @@ class Manager:
             if old:
                 data.update(level=self.settings["level"], folders=self.settings["folders"])
             spare = self._spare = Run(self, data)
-            spare.setup = self._setup()
+            spare.setup = self._setup(bool(old))
         threading.Thread(target=spare.prepare, args=(not old,), daemon=True).start()
 
     def _take_prepared(self, data: dict | None) -> Run | None:
         """The prepared task, if it fits: for this conversation, or for a new one."""
         spare, self._spare = self._spare, None
-        if spare and spare.setup == self._setup() and (spare.data is data if data else not spare.data["task"]):
+        if spare and spare.setup == self._setup(bool(data)) and (spare.data is data if data else not spare.data["task"]):
             return spare
         if spare:
             self._forget(spare)
@@ -724,6 +847,7 @@ class Manager:
             folder.mkdir(parents=True, exist_ok=True)
         self.settings.update(_read_json(DATA / "settings.json", {}))
         self.schedules = _read_json(DATA / "schedules.json", [])
+        self.saving = _read_json(DATA / "memory.json", {}).get("saving") is not False
         self.reminders.start()
         for path in RUNS.glob("*.tmp"):  # half-finished saves
             path.unlink(missing_ok=True)
@@ -749,6 +873,7 @@ class Manager:
                 self._run_due_schedules()
                 self.reminders.ring()
                 self._start_next()
+                self._look_back()
                 working = any(r.data["status"] == "running" for r in self.runs.values())
                 if working != awake:
                     awake = working
@@ -769,6 +894,7 @@ class Manager:
             if not run:
                 return
             run.data["status"] = "running"
+        self.needed()
         threading.Thread(target=run.execute, args=(message,), daemon=True).start()
 
     def _run_due_schedules(self) -> None:
@@ -810,6 +936,7 @@ class Manager:
 
     def add(self, task: str, folders: list[str] | None = None, level: str | None = None,
             schedule: str = "", late: bool = False, voice: bool = False) -> dict:
+        self.needed()
         task, folders, level = self.check(task, folders, level)
         run = None
         if voice:
@@ -848,6 +975,7 @@ class Manager:
         text = text.strip()
         if not text:
             raise ValueError("Write a message first.")
+        self.needed()
         with self.lock:
             old = self.runs[run_id]
             old.step("user", text=text)
@@ -856,7 +984,7 @@ class Manager:
             old.data["seen"] = True
             if old.data["status"] in LIVE and not old._stopping:
                 old.ctx.known_urls |= urls_in(text)
-                old.send({"type": "prompt", "message": text, "streamingBehavior": "steer"})
+                old.send({"type": "prompt", "message": old.with_memory(text), "streamingBehavior": "steer"})
             elif old.data["status"] == "queued" or old.data["status"] in LIVE:
                 raise ValueError("Wait for this task to start or stop first.")
             else:
@@ -951,7 +1079,7 @@ class Manager:
 
     def state(self) -> dict:
         with self.lock:
-            hidden = ("steps", "changed", "message")
+            hidden = ("steps", "changed", "message", "memory", "recalled", "look_back", "reviewed")
             runs = [{k: v for k, v in r.data.items() if k not in hidden}
                     | {"last": next((s.get("target") or s.get("text", "") for s in reversed(r.data["steps"])), "")[:160]}
                     for r in self.runs.values()]
@@ -959,6 +1087,7 @@ class Manager:
                 "rev": self.rev, "installed": PI_CLI.is_file() and _node() is not None,
                 "usable": isinstance(engine.current_server(), LlamaServer),
                 "settings": self.settings, "schedules": list(self.schedules), "reminders": list(self.reminders.items),
+                "memory": {"saving": self.saving, "last": self.memory.last()},
                 "runs": sorted(runs, key=lambda r: r["created"], reverse=True),
             }
 

@@ -6,11 +6,13 @@ import { FolderPicker } from "./agent/FolderPicker";
 import { LevelPicker } from "./agent/LevelPicker";
 import type { VoiceControls } from "../lib/voice";
 import { CloseGlyph } from "./Glyphs";
+import { MemorySettings } from "./MemorySettings";
 import { VoiceSettings } from "./VoiceSettings";
 
 const CATEGORIES = [
   { id: "model", label: "Model" },
   { id: "agent", label: "Agent" },
+  { id: "memory", label: "Memory" },
   { id: "voice", label: "Voice" },
   { id: "look", label: "Look" },
 ] as const;
@@ -133,6 +135,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {category === "agent" && (agent
               ? <AgentSettings agent={agent} onChanged={onAgentChanged} />
               : <Heading title="Agent" about="Waiting for Juno's engine to start." />)}
+
+            {category === "memory" && (
+              <>
+                <Heading title="Memory" about="What the agent knows about you, and steps that worked before. It uses them in tasks and in the Voice tab." />
+                {open && agent && <MemorySettings saving={agent.memory.saving} rev={agent.memory.last?.id ?? ""} onChanged={onAgentChanged} />}
+              </>
+            )}
 
             {category === "voice" && (
               <>

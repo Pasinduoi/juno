@@ -35,6 +35,7 @@ class VoiceTest(unittest.TestCase):
         self.voice.listeners.add(self.heard.append)
 
     def tearDown(self):
+        self.voice.listeners.clear()  # or it starts again for the next test
         self.voice.close()
         if self.voice._process:
             self.voice._process.wait(5)
@@ -83,14 +84,14 @@ class VoiceTest(unittest.TestCase):
         try:
             self.voice.order({"do": "say", "text": "hi"})
             self.wait("got")
-            self.assertEqual([e for e in self.heard if e["event"] == "got"][0], {"event": "got", "do": "set", "voice": "F4", "speed": 1.05})
+            self.assertEqual([e for e in self.heard if e["event"] == "got"][0], {"event": "got", "do": "set", "voice": "F4", "speed": 1.05, "wake": False})
             self.heard.clear()
             voice_api.put_settings({"voice": "F1", "speed": 1.2})
             voice_api.put_settings({"flow": True})
             end = time.monotonic() + 5
             while not any(e.get("voice") == "F1" for e in self.heard) and time.monotonic() < end:
                 time.sleep(0.02)
-            self.assertIn({"event": "got", "do": "set", "voice": "F1", "speed": 1.2}, self.heard)
+            self.assertIn({"event": "got", "do": "set", "voice": "F1", "speed": 1.2, "wake": False}, self.heard)
             for wrong in ({"voice": "M9"}, {"speed": 9}, {"talk_key": "j"}, {"talk_key": "ctrl+alt+k"}):
                 with self.assertRaises(voice_api.HTTPException):
                     voice_api.put_settings(wrong)
@@ -114,6 +115,36 @@ class VoiceTest(unittest.TestCase):
         finally:
             talk.announce, voice_api.installed = whole
             manager.runs.clear()
+
+    def test_the_wake_word(self):
+        styles = voice_api.VOICE / "models" / "supertonic" / "voice_styles"
+        styles.mkdir(parents=True)
+        (styles / "F4.json").write_text("{}")
+        whole, voice_api.voice = voice_api.voice, self.voice
+        sets = lambda: [e["wake"] for e in self.heard if e.get("do") == "set"]
+
+        def until(ok):
+            end = time.monotonic() + 8
+            while not ok() and time.monotonic() < end:
+                time.sleep(0.02)
+            self.assertTrue(ok(), self.heard)
+        try:
+            voice_api.put_settings({"flow": True})
+            self.assertIsNone(self.voice._process)  # nothing to wait for
+            voice_api.put_settings({"wake": True})  # starts by itself
+            until(lambda: sets() == [True])
+            first = self.voice._process
+            self.voice.close()  # unused for a while: starts afresh and waits again
+            until(lambda: sets() == [True, True] and self.voice._process is not first)
+            self.voice.listeners.clear()  # the window closed: the mic must too
+            self.voice.settings_changed()
+            self.voice.listeners.add(self.heard.append)
+            self.voice.order({"do": "hush"})
+            until(lambda: any(e.get("do") == "hush" for e in self.heard))
+            self.assertFalse(self.voice._set()["wake"] is False)
+        finally:
+            voice_api.put_settings({"wake": False})
+            voice_api.voice = whole
 
     def test_the_voice_page_can_start_a_conversation(self):
         whole, manager = voice_api.voice, voice_api.manager

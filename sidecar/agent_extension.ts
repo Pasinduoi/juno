@@ -111,6 +111,17 @@ export default function (pi: ExtensionAPI) {
       colour: Type.Optional(Type.String({ description: "A colour, 'warm white', 'daylight' or a hex code" })),
       scene: Type.Optional(Type.String({ description: "Name of a Hue scene" })),
     }));
+  tool("memory", "Remember or forget something, only when the user asks for that. Or open a memory file from your list.",
+    Type.Object({
+      do: Type.String({ description: "remember, forget or open" }),
+      text: Type.Optional(Type.String({ description: "remember: the fact in the user's own words, or a skill's steps. forget: what to forget" })),
+      about: Type.Optional(Type.String({ description: "Topic in 1 to 4 words, or when to use the skill" })),
+      words: Type.Optional(Type.String({ description: "2 to 6 words, with commas, that would come up when this matters" })),
+      always: Type.Optional(Type.Boolean({ description: "True only for their name, language, units, or how they like answers. Leave it out for everything else" })),
+      replaces: Type.Optional(Type.String({ description: "The old fact, if this changes it" })),
+      skill: Type.Optional(Type.Boolean({ description: "True for steps that just worked" })),
+      name: Type.Optional(Type.String({ description: "open: the file" })),
+    }));
   tool("scroll", "Scroll the current window.",
     Type.Object({ direction: Type.String({ description: "up or down" }), element: element("Scroll the part with this control") }));
 }

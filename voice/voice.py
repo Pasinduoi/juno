@@ -6,7 +6,8 @@ As a program, which is how Juno runs it (one JSON object per line, UTF-8):
 
     in:  {"do":"start"} {"do":"stop"} {"do":"cancel"} {"do":"hush"} {"do":"close"}
          {"do":"say","text":"..."} for each piece as it is written, then {"do":"say_end"}
-         {"do":"set","voice":"F4","speed":1.05} from the next answer on
+         {"do":"set","voice":"F4","speed":1.05,"wake":false} from the next answer on; with
+         "wake" it listens for "Juno" whenever it has nothing else to do
          {"do":"guard"} listens while it reads aloud, so you can talk over it; "start",
          "cancel" and {"do":"guard_off"} end that
     out: {"event":"ready"|"listening"|"transcribing"|"nothing_heard"|"speaking"|"idle"}
@@ -14,11 +15,13 @@ As a program, which is how Juno runs it (one JSON object per line, UTF-8):
          {"event":"mood","value":"calm"|"bright"|"curious"|"laugh"|"sigh"} of what it is saying
          while guarding: {"event":"hearing"}, then {"event":"said","text":"...","over":"..."}
          ("over" is the sentence it was in the middle of) or {"event":"resume"} if it was nothing
+         after its name: {"event":"waking"}, then {"event":"woken","called":true,"text":"..."}
+         with the words after the name, if any; called is false if it was a mistake
 
 It exits when stdin closes. Notes for debugging go to stderr, never to stdout, and
-never include what was said. The mic is open only while listening or guarding, and
-sound is kept in memory only. Nothing is downloaded; DIR (default: models, next to this
-file) must hold whisper/ and supertonic/ or kokoro/.
+never include what was said. The mic is open only while listening, guarding or waiting
+for its name, and sound is kept in memory only. Nothing is downloaded; DIR (default:
+models, next to this file) must hold parakeet/ or whisper/, and supertonic/ or kokoro/.
 
 Listening runs on the processor. Reading aloud runs on an NVIDIA card (about 0.5 GB)
 when NVIDIA's files are here, which Unsloth Desktop brings, and else on the processor.
@@ -42,23 +45,27 @@ from typing import Callable, Iterable
 
 import numpy as np
 
-RATE = 16000          # what Whisper and the speech detector expect
+RATE = 16000          # what it listens at
 WINDOW = 512          # samples per speech-detector step
 PAUSE = 1.6           # seconds of quiet that end a recording
 GIVE_UP = 8.0         # seconds to wait for the first word
 LONGEST = 60.0
 LEVEL_EVERY = 1 / 15   # seconds between level events
 SPEECH = 0.5          # detector probability that counts as speech
-LEAST_SPEECH = 0.25   # seconds; Whisper invents words from clips with less
+LEAST_SPEECH = 0.25   # seconds; from less it would invent words
 SPEED = 1.05
 LONGEST_PIECE = 260    # characters prepared at once
 QUIET_BEFORE, QUIET_AFTER = .04, .22   # seconds of silence kept around a sentence
 AHEAD = .2             # seconds of sound handed to the speakers early, so none is ever missing
 LEARN = 2.5            # seconds of its own voice it needs to hear before you can talk over it
 HOLD_LAG = .35         # seconds until its own voice is really gone after it pauses
+UNSURE = -.25         # how sure it has to be of a few words
+GUESS = -.35          # real sentences score above -0.2, words made up from noise below -0.3
 NOT_WORDS = {"mm", "mhm", "mmhmm", "hm", "hmm", "uh", "um", "uhhuh", "ah", "oh", "huh"}   # said while listening
 SHORT_WORDS = {"stop", "wait", "no", "yes", "yeah", "yep", "nope", "okay", "ok", "juno", "heyjuno", "hey", "pause", "quiet", "enough",
                "holdon", "hangon", "waitwait", "stopstop", "nono", "junostop", "okaystop", "thatsenough", "nevermind", "thanks", "thankyou"}
+# Its name, as it gets written down, at the start of what you say.
+NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo|um|uh|so|right|morning|good morning|good evening)\W+)*(?:juno|juna|juneau|junot|juno's)\b\W*", re.I)
 SOUNDS = r"<(?:laugh|sigh|breath)>"
 CUDA_FILES = [Path.home() / ".unsloth/studio/unsloth_studio/Lib/site-packages/torch/lib"]
 
@@ -151,6 +158,112 @@ def _mood(words: str) -> str:
     if found := re.search(r"<(laugh|sigh)>", words):
         return found[1]
     return "bright" if "!" in words else "curious" if "?" in words else "calm"
+
+
+# How each kind of sentence is said: how much more the voice rises and falls, how many
+# semitones higher it is, and how fast. By itself Supertonic says everything much the same way.
+DELIVERY = {"calm": (1.6, 0, 1), "bright": (1.9, 1.2, 1.05), "curious": (1.7, .6, 1), "sigh": (1.5, -1, .92), "laugh": (1.9, 1, 1.03)}
+
+
+def _pitch(audio, rate):
+    """Pitch in Hz every 5 ms, 0 where there is none (s, f, pauses)."""
+    down = max(1, rate // 11000)
+    low = np.convolve(audio, np.ones(down) / down, "same")[::down]
+    r = rate / down
+    size, hop = int(.04 * r), .005 * r
+    at = (np.arange(int(len(low) / hop) + 1) * hop).astype(int)
+    padded = np.pad(low, (size // 2, size))
+    frames = padded[at[:, None] + np.arange(size)]
+    loud = np.sqrt((frames ** 2).mean(1))
+    window = np.hanning(size)
+    n = 2 ** int(np.ceil(np.log2(2 * size)))
+    alike = np.fft.irfft(np.abs(np.fft.rfft(frames * window, n)) ** 2)[:, :size]
+    shape = np.fft.irfft(np.abs(np.fft.rfft(window, n)) ** 2)[:size]
+    alike = alike / (alike[:, :1] + 1e-9) / (shape / shape[0] + 1e-3)
+    first, last = int(r / 420), int(r / 75)
+    part = alike[:, first:last]
+    # The shortest period that fits nearly as well as the best one: not an octave too low.
+    best = np.argmax(part >= part.max(1, keepdims=True) * .9, 1)
+    for i in range(len(best)):
+        while best[i] + 1 < part.shape[1] and part[i, best[i] + 1] > part[i, best[i]]:
+            best[i] += 1
+    k = np.clip(best + first, 1, size - 2)
+    i = np.arange(len(k))
+    a, b, c = alike[i, k - 1], alike[i, k], alike[i, k + 1]
+    k = k + np.clip((a - c) / (2 * (a - 2 * b + c) - 1e-9), -.5, .5)
+    voiced = (part.max(1) > .55) & (loud > .06 * loud.max())
+    hz = np.where(voiced, r / k, 0)
+    out = hz.copy()                        # drop lone jumps
+    for i in range(len(hz)):
+        near = hz[max(0, i - 3):i + 4]
+        near = near[near > 0]
+        out[i] = np.median(near) if hz[i] and len(near) >= 4 else 0
+    return out
+
+
+def _lively(audio, rate, much=1.4, lift=0.0):
+    """Makes the voice rise and fall more (much times as far, lift semitones higher), without
+    changing its length or its sound. Pitch-synchronous overlap-add."""
+    hz = _pitch(audio, rate)
+    if (hz > 0).sum() < 20:
+        return audio
+    middle = np.exp(np.median(np.log(hz[hz > 0])))
+    step = .005 * rate
+    semis, on = np.zeros(len(hz)), hz > 0
+    semis[on] = np.clip(12 * np.log2(hz[on] / middle), -9, 9) * (much - 1) + lift
+    semis = np.clip(semis, -5, 6)
+    # A smooth change, without steps where the voice starts and stops.
+    w = np.hanning(9)
+    semis = np.convolve(np.pad(semis, 4, "edge"), w / w.sum(), "valid")
+    marks, i, n = [], 0.0, len(audio)
+    edge = rate // 10
+    around = np.pad(audio, edge)
+    while i < n:
+        f = hz[min(len(hz) - 1, int(i / step))]
+        if f:
+            p = rate / f
+            a, b = int(max(0, i - .2 * p)), int(min(n, i + .2 * p + 1))
+            if marks and marks[-1][1] and b - a > 4:
+                q, h = marks[-1][0], int(p * .6)
+                ref = around[q + edge - h:q + edge + h]
+                seg = around[a + edge - h:b + edge + h]
+                i = a + int(np.argmax(np.correlate(seg, ref, "valid")))
+            else:
+                b = int(min(n, i + p))
+                i = i + int(np.argmax(audio[int(i):b])) if b > int(i) else i
+            marks.append((int(i), p))
+            i += p
+        else:
+            marks.append((int(i), 0))
+            i += step
+    at = np.array([m[0] for m in marks])
+    out, total = np.zeros(n + rate), np.full(n + rate, 1e-6)
+    t = float(at[0])
+    while t < n:
+        j = int(np.argmin(np.abs(at - t)))
+        m, p = marks[j]
+        half = int(p or step)
+        win = np.hanning(2 * half + 1)
+        s = int(t) if p else m
+        if s >= n:
+            break
+        piece = around[m + edge - half:m + edge + half + 1] * win
+        a = max(0, s - half)
+        cut = a - (s - half)
+        out[a:a + len(piece) - cut] += piece[cut:]
+        total[a:a + len(piece) - cut] += win[cut:]
+        if p:
+            t += p / 2 ** (semis[min(len(semis) - 1, int(t / step))] / 12)
+        else:
+            t = max(t + 1, at[j + 1] if j + 1 < len(at) else n)
+    return (out[:n] / np.maximum(total[:n], .3)).astype(np.float32)
+
+
+def _softer(audio, rate):
+    """Less edge around 3-6 kHz, a little more warmth below 250 Hz."""
+    f = np.fft.rfftfreq(len(audio), 1 / rate) + 1
+    db = -4 * np.exp(-(np.log2(f / 4200) / .8) ** 2) + 2 / (1 + (f / 260) ** 4)
+    return np.fft.irfft(np.fft.rfft(audio) * 10 ** (db / 20), len(audio)).astype(np.float32)
 
 
 def _loudness(audio: np.ndarray, floor: float, span: float) -> float:
@@ -362,20 +475,25 @@ class _Supertonic:
 
     def create(self, words, voice, speed, fast):
         style, rhythm = self._style(voice)
+        much, lift, pace = DELIVERY[_mood(words)]
+        speed *= pace
         ids = self._ids(words)
         mask = np.ones((1, 1, ids.shape[1]), np.float32)
         seconds = self._length.run(None, {"text_ids": ids, "style_dp": rhythm, "text_mask": mask})[0] / speed
         text = self._text.run(None, {"text_ids": ids, "style_ttl": style, "text_mask": mask})[0]
         samples = int(seconds[0] * self.rate)
         size = max(1, -(-samples // self._step))
-        sound = np.random.randn(1, self._depth, size).astype(np.float32)
+        sound = 1.15 * np.random.randn(1, self._depth, size).astype(np.float32)
         steps = 8 if fast else 5           # more steps sound better; the processor has time for 5
         for i in range(steps):
             sound = self._sound.run(None, {
                 "noisy_latent": sound, "text_emb": text, "style_ttl": style, "text_mask": mask,
                 "latent_mask": np.ones((1, 1, size), np.float32),
                 "current_step": np.array([i], np.float32), "total_step": np.array([steps], np.float32)})[0]
-        return self._wave.run(None, {"latent": sound})[0][0][:samples], self.rate
+        audio = self._wave.run(None, {"latent": sound})[0][0][:samples]
+        said = _softer(_lively(audio, self.rate, much, lift), self.rate)
+        # Just as loud as before: louder would make it harder to talk over.
+        return said * float(np.sqrt((audio ** 2).mean() / ((said ** 2).mean() + 1e-9))), self.rate
 
 
 class _Silence:
@@ -409,7 +527,7 @@ class _Take:
         self.drop = False                  # ...and throw it away
         self.patience = GIVE_UP            # seconds to wait for the first word
         self.pause = PAUSE                 # seconds of quiet that end it
-        self.writing = False               # the mic is closed, Whisper is working
+        self.writing = False               # the mic is closed, the words are being written down
         self.over = False                  # "idle" has been sent; say nothing more
         self.thread: threading.Thread | None = None
 
@@ -436,7 +554,7 @@ class Voice:
         self._card = card                  # try the graphics card
         self._lock = threading.RLock()
         self._model_lock = threading.Lock()
-        self._whisper = self._mouth = self._vad = None
+        self._write_down = self._mouth = self._vad = None
         self._take: _Take | None = None    # the current recording
         self._talk = 0                     # goes up whenever reading should change or stop
         self._last_say = 0
@@ -447,7 +565,13 @@ class Voice:
         self._held = False                 # reading waits, because you may be talking
         self._saying = ""                  # the sentence being read
         self._said = ""                    # the last few
+        self._second = None                # for short words it isn't sure of
+        self._certain = 0.0                # how sure it was of the last words: 0 is completely
         self._echo = _Echo()
+        self._reading = 0                  # answers being read, or about to be
+        self._waker: threading.Event | None = None     # set to end the wait for its name
+        self._woken_drop = threading.Event()
+        self._rest_until = 0.0             # the conversation gets this long to begin
 
     # ---- models ----
     def warm(self) -> None:
@@ -457,13 +581,44 @@ class Voice:
 
     def _load_ears(self):
         with self._model_lock:
-            if self._whisper is None:
-                from faster_whisper import WhisperModel
+            if self._write_down is None:
                 from faster_whisper.vad import get_vad_model
                 self._vad = get_vad_model()
-                self._whisper = WhisperModel(str(self._models / "whisper"), device="cpu",
-                                             compute_type="int8", cpu_threads=self._threads,
-                                             local_files_only=True)
+                folder = self._models / "parakeet"
+                self._write_down = self._parakeet(folder) if folder.is_dir() else self._whisper()
+                if not folder.is_dir():
+                    self._second = "not needed"
+
+    def _parakeet(self, folder):
+        """NVIDIA Parakeet. On British speakers it gets half as many words wrong as Whisper base."""
+        import onnx_asr
+        import onnxruntime as ort
+        ort.set_default_logger_severity(3)
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = self._threads
+        options.enable_cpu_mem_arena = False
+        model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v2", str(folder), quantization="int8",
+                                    providers=["CPUExecutionProvider"], sess_options=options).with_timestamps()
+
+        def write_down(audio):
+            heard = model.recognize(audio, sample_rate=RATE)
+            self._certain = float(np.mean(heard.logprobs)) if heard.logprobs else 0.0
+            return heard.text.strip()
+        return write_down
+
+    def _whisper(self):
+        from faster_whisper import WhisperModel
+        model = WhisperModel(str(self._models / "whisper"), device="cpu", compute_type="int8",
+                             cpu_threads=self._threads, local_files_only=True)
+
+        def write_down(audio):
+            segments, _ = model.transcribe(
+                audio, language=self._language, beam_size=1, condition_on_previous_text=False,
+                # From noise it can otherwise write on and on, and then start over up to five times.
+                temperature=(0, .4), max_new_tokens=min(220, 24 + 10 * len(audio) // RATE))
+            return " ".join(s.text.strip() for s in segments
+                            if not (s.no_speech_prob > .6 and s.avg_logprob < -.7)).strip()
+        return write_down
 
     def _load_mouth(self, voice: str = ""):
         """The voice that is chosen now, loaded and warm."""
@@ -581,12 +736,13 @@ class Voice:
             take.end.set()
 
     def cancel(self) -> None:
+        self._woken_drop.set()
         self.unguard()
         with self._lock:
             if take := self._take:
                 take.drop = True
                 take.end.set()
-                if take.writing:           # Whisper can't be interrupted, so leave it behind
+                if take.writing:           # that can't be interrupted, so leave it behind
                     self._finish(take)
 
     def _finish(self, take) -> None:
@@ -676,7 +832,7 @@ class Voice:
         finally:
             self._finish(take)
 
-    def _transcribe(self, audio: np.ndarray) -> str:
+    def _transcribe(self, audio, quick: bool = False) -> str:
         self._load_ears()
         padded = np.pad(audio, (0, -len(audio) % WINDOW))
         spoken = np.flatnonzero(self._vad(padded).ravel() >= SPEECH)
@@ -687,12 +843,146 @@ class Voice:
         peak = float(np.abs(audio).max())
         if 0 < peak < .3:
             audio = audio * (.3 / peak)
-        segments, _ = self._whisper.transcribe(
-            audio, language=self._language, beam_size=1, condition_on_previous_text=False,
-            # From noise it can otherwise write on and on, and then start over up to five times.
-            temperature=(0, .4), max_new_tokens=min(220, 24 + 10 * len(audio) // RATE))
-        return " ".join(s.text.strip() for s in segments
-                        if not (s.no_speech_prob > .6 and s.avg_logprob < -.7)).strip()
+        text = self._write_down(audio)
+        # Parakeet turns a short "No." into "Yeah.", but it knows when it is unsure. Whisper
+        # is slower and gets those right.
+        if quick or len(text.split()) > 3 or (text and self._certain > UNSURE) or self._second == "not needed":
+            return text
+        if self._second is None:
+            self._second = self._whisper() if (self._models / "whisper").is_dir() else "missing"
+        if isinstance(self._second, str):  # better to ask again than to get it wrong
+            return ""
+        self._certain = 0.0
+        return self._second(audio)
+
+    # ---- its name ----
+    def wake(self, on: bool, source: Iterable[np.ndarray] | None = None) -> None:
+        """Listen for "Juno" whenever there is nothing else to do."""
+        with self._lock:
+            if on == bool(self._waker) or self._closed:
+                return
+            if on:
+                self._waker = threading.Event()
+                threading.Thread(target=self._wait_for_name, args=(self._waker, source), daemon=True).start()
+            else:
+                self._waker.set()
+                self._waker = None
+
+    def _free(self) -> bool:
+        return not (self._take or self._guard or self._reading) and time.monotonic() >= self._rest_until
+
+    def _wait_for_name(self, end, source) -> None:
+        while not end.is_set():
+            if not self._free():
+                time.sleep(.1)
+                continue
+            blocks = None
+            try:
+                self._load_ears()
+                blocks = iter(source) if source is not None else self._mic_blocks()
+                self._hear_name(end, blocks)
+            except Exception as e:         # no mic now, perhaps later
+                print(f"voice: waiting for the name failed: {type(e).__name__}", file=sys.stderr)
+                end.wait(10)
+            finally:
+                if hasattr(blocks, "close"):
+                    blocks.close()
+            if source is not None:
+                return
+
+    def _hear_name(self, end, blocks) -> None:
+        """Writes down only the first moment of what is said, and drops it unless it is the name."""
+        audio, total, checked = [], 0, 0
+        began = looks = 0                  # when this talking began, and how often it was written down
+        spoke_at, passed = 0, False        # passed: this isn't for Juno, wait until it is quiet
+        for block in blocks:
+            if end.is_set() or not self._free():
+                return
+            block = np.asarray(block, dtype=np.float32)
+            audio.append(block)
+            total += len(block)
+            if not began and len(audio) * len(block) > 1.2 * RATE:
+                audio.pop(0)
+            if total - checked < RATE // 8:
+                continue
+            checked = total
+            recent = np.concatenate(audio[-(RATE // len(block)):])
+            recent = recent[len(recent) % WINDOW:]
+            if float(np.abs(recent[-RATE // 4:]).max()) < .002:       # silence: no need to look closer
+                speech = np.zeros(1, bool)
+            else:
+                speech = self._vad(recent).ravel()[-10:] >= SPEECH
+            if speech.sum() >= 3:
+                spoke_at = total
+                began = began or total
+            quiet = total - spoke_at
+            if began and passed and quiet > .5 * RATE:
+                audio, began, looks, passed = audio[-8:], 0, 0, False
+            if not began or passed:
+                if passed:
+                    audio = audio[-20:]
+                continue
+            if total - began >= (.8, 1.4)[looks] * RATE or quiet > .3 * RATE:
+                looks += 1
+                if NAME.match(self._transcribe(np.concatenate(audio), quick=True)):
+                    return self._called(end, blocks, audio)
+                passed = looks == 2 or quiet > .3 * RATE
+
+    def _called(self, end, blocks, audio) -> None:
+        """Its name was said: write down the rest of the sentence too."""
+        self._woken_drop.clear()
+        self._emit("waking")
+        threading.Thread(target=self._warm_mouth, daemon=True).start()
+        total = checked = spoke_at = 0
+        shown, longer = 0.0, False         # longer: more than the name was said
+        for block in blocks:
+            if end.is_set() or not self._free() or self._woken_drop.is_set():
+                break
+            audio.append(np.asarray(block, dtype=np.float32))
+            total += len(block)
+            if time.monotonic() - shown >= LEVEL_EVERY:
+                shown = time.monotonic()
+                self._emit("level", _loudness(audio[-1], 60, 50))
+            if total - checked < RATE // 8:
+                continue
+            checked = total
+            recent = np.concatenate(audio[-(RATE // len(block)):])
+            if (self._vad(recent[len(recent) % WINDOW:]).ravel()[-6:] >= SPEECH).any():
+                spoke_at, longer = total, longer or total > .6 * RATE
+            if total - spoke_at > (PAUSE - .4 if longer else .8) * RATE or total > LONGEST * RATE:
+                break
+        text = "" if self._woken_drop.is_set() else self._transcribe(np.concatenate(audio))
+        name = NAME.match(text)            # once more, now that all of it has been heard
+        rest = text[name.end():] if name else ""
+        self._rest_until = time.monotonic() + 3
+        if name and not re.search(r"\w", rest):
+            self._chime()
+        self._emit("woken", {"called": bool(name), "text": rest[:1].upper() + rest[1:]})
+
+    def _warm_mouth(self) -> None:
+        try:
+            self._load_mouth()
+        except Exception as e:             # reported when there is something to read
+            print(f"voice: loading failed: {type(e).__name__}", file=sys.stderr)
+
+    def _chime(self) -> None:
+        """Two soft notes: go on, I'm listening."""
+        if self._silent:
+            return
+        rate = 24000
+        t = np.arange(int(.11 * rate)) / rate
+        fade = np.minimum(1, np.minimum(t, t[-1] - t) / .02)
+        notes = np.concatenate([np.sin(2 * np.pi * f * t) * fade * .12 for f in (660, 880)] + [np.zeros(rate // 20)])
+        try:
+            out = self._open("OutputStream", device=self.speaker, channels=1, samplerate=rate, dtype="float32")
+            try:
+                out.start()
+                out.write(notes.astype(np.float32).reshape(-1, 1))
+                out.stop()
+            finally:
+                self._shut(out)
+        except Exception as e:             # it listens all the same
+            print(f"voice: no chime: {type(e).__name__}", file=sys.stderr)
 
     # ---- being talked over ----
     def guard(self, source: Iterable[np.ndarray] | None = None) -> None:
@@ -735,7 +1025,8 @@ class Voice:
                     bare = re.sub(r"[^a-z]", "", text.lower())
                     # Real words go on after it has gone quiet. A scrap of sound that doesn't is
                     # easily written down as words nobody said, so only clear short ones count.
-                    if bare and bare not in NOT_WORDS and (sure or bare in SHORT_WORDS and not _own_words(text, said)):
+                    guess = self._certain < GUESS and bare not in SHORT_WORDS
+                    if bare and bare not in NOT_WORDS and not guess and (sure or bare in SHORT_WORDS and not _own_words(text, said)):
                         self._tell_guard(guard, "said", {"text": text, "over": over})
                         with self._lock:   # what it was reading is over, unless a new answer has begun
                             if self._guard is guard:
@@ -829,6 +1120,7 @@ class Voice:
         """Read aloud in the background. Replaces anything being read."""
         with self._lock:
             self._talk += 1
+            self._reading += 1
             mine = self._last_say = self._talk
         t = threading.Thread(target=self._say, args=([text] if isinstance(text, str) else text, mine),
                              daemon=True)
@@ -928,10 +1220,13 @@ class Voice:
         finally:
             if out is not None and not self._silent:
                 self._shut(out)
+            with self._lock:
+                self._reading -= 1
             if mine == self._last_say and not self.listening:
                 self._emit("idle")
 
     def close(self) -> None:
+        self.wake(False)
         self.cancel()
         self.hush()
         self._closed = True
@@ -969,12 +1264,6 @@ def serve(args) -> None:
         except (KeyError, TypeError, ValueError):
             return usual
 
-    def warm():
-        try:
-            voice._load_mouth()
-        except Exception as e:             # reported when there is something to read
-            print(f"voice: loading failed: {type(e).__name__}", file=sys.stderr)
-
     def finish_pieces():
         nonlocal pieces
         if pieces is not None:
@@ -1006,12 +1295,13 @@ def serve(args) -> None:
             finish_pieces()
             if do == "start":
                 voice.start(patience=number(order, "wait", GIVE_UP), pause=number(order, "pause", PAUSE))
-                threading.Thread(target=warm, daemon=True).start()   # the answer is read aloud
+                threading.Thread(target=voice._warm_mouth, daemon=True).start()   # the answer is read aloud
         elif do == "set":
             name = str(order.get("voice") or voice.voice)
             if re.fullmatch(r"[FM]\d|[a-z]{2}_[a-z]+", name):
                 voice.voice = name
             voice.speed = min(1.5, number(order, "speed", voice.speed))
+            voice.wake(order.get("wake") is True)
         elif do == "guard":
             voice.guard_pause = number(order, "pause", PAUSE)
             voice.guard()

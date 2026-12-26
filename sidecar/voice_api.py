@@ -42,6 +42,7 @@ class Settings(BaseModel):
     voice: str = "F4"
     speed: float = Field(1.05, ge=0.8, le=1.4)
     flow: bool = False  # free flow: the mic stays open while Juno works and talks, so you can talk over it
+    wake: bool = False  # the mic is always open, to hear "Juno"
     updates: bool = True  # says so when a long task ends
     talk_key: str = "ctrl+alt+j"
     stop_key: str = "ctrl+alt+k"
@@ -116,14 +117,25 @@ class VoiceProcess:
             self._wait_for_use(False)
             self._write(order)
 
-    @staticmethod
-    def _set() -> dict:
-        return {"do": "set", **load_settings().model_dump(include={"voice", "speed"})}
+    def _set(self) -> dict:
+        """What to use from now on. Its name only counts while the window is there."""
+        settings = load_settings()
+        return {"do": "set", "voice": settings.voice, "speed": settings.speed, "wake": settings.wake and bool(self.listeners)}
 
     def settings_changed(self) -> None:
+        """Also when the window opens or closes, or the program has ended."""
         with self._lock:
+            order = self._set()
             if self._process and self._process.poll() is None:
-                self._write(self._set())
+                self._write(order)
+                if not order["wake"] and not self._unused:
+                    self._wait_for_use(True)
+            elif order["wake"] and installed():
+                try:
+                    self._start()
+                    self._write(order)
+                except OSError as exc:
+                    print(f"The wake word isn't on: {exc!r}", file=sys.stderr)
 
     def _write(self, order: dict) -> None:
         try:
@@ -158,9 +170,15 @@ class VoiceProcess:
             if event.get("event") == "idle":
                 self._wait_for_use(True)
             self._tell(event)
-        if process.wait():
+        failed = process.wait()
+        if failed:
             self._tell({"event": "error", "message": "Voice stopped unexpectedly. Try again."})
         self._tell({"event": "idle"})
+        # It closed because nobody talked for a while, which frees the graphics card. It can
+        # still wait for its name.
+        again = threading.Timer(30 if failed else 0.2, self.settings_changed)
+        again.daemon = True
+        again.start()
 
     def _wait_for_use(self, on: bool) -> None:
         """Closes the program when nobody has used it for a while."""
@@ -179,7 +197,7 @@ class VoiceProcess:
 
 
 voice = VoiceProcess()
-talk = voice.talk = Talk(voice.order, manager, voice.show, lambda: load_settings().flow)
+talk = voice.talk = Talk(voice.order, manager, voice.show, lambda: load_settings().flow, lambda: manager.state()["usable"])
 hotkeys = Hotkeys()
 
 
@@ -219,6 +237,7 @@ def use_hotkeys() -> None:
 
 manager.listener = _on_agent
 manager.voice_sounds = sounds
+manager.talking = lambda: talk.phase != "off"
 manager.reminders.tell = _on_reminder
 
 
@@ -290,6 +309,7 @@ async def events() -> StreamingResponse:
 
     async def stream() -> AsyncGenerator[str, None]:
         voice.listeners.add(listener)
+        loop.run_in_executor(None, voice.settings_changed)
         try:
             yield ": connected\n\n"
             yield f"data: {json.dumps(talk.state())}\n\n"
@@ -302,6 +322,7 @@ async def events() -> StreamingResponse:
         finally:
             voice.listeners.discard(listener)
             if not voice.listeners:  # the window is gone: never leave the mic on
+                voice.settings_changed()
                 talk.end()
                 voice.order({"do": "cancel"}, start=False)
                 voice.order({"do": "hush"}, start=False)

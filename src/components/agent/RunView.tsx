@@ -11,12 +11,12 @@ import { StatusMark, statusName } from "./StatusMark";
 const VERBS: Record<string, string> = {
   read: "Read", write: "Wrote", edit: "Edited", powershell: "Ran command", web_search: "Searched the web",
   web_fetch: "Opened page", list_files: "Looked in", find_files: "Searched files", move_file: "Moved", trash_file: "Recycled",
-  see_window: "Looked at", open_app: "Opened app", click: "Clicked", type_text: "Typed", press_keys: "Pressed keys", scroll: "Scrolled",
+  see_window: "Looked at", open_app: "Opened app", click: "Clicked", type_text: "Typed", press_keys: "Pressed keys", scroll: "Scrolled", memory: "Used memory",
 };
 const DOING: Record<string, string> = {
   read: "Reading", write: "Writing", edit: "Editing", powershell: "Running command", web_search: "Searching the web",
   web_fetch: "Opening page", list_files: "Looking in", find_files: "Searching files", move_file: "Moving", trash_file: "Recycling",
-  see_window: "Looking at", open_app: "Opening app", click: "Clicking", type_text: "Typing", press_keys: "Pressing keys", scroll: "Scrolling",
+  see_window: "Looking at", open_app: "Opening app", click: "Clicking", type_text: "Typing", press_keys: "Pressing keys", scroll: "Scrolling", memory: "Using memory",
 };
 
 function label(step: Step): string {

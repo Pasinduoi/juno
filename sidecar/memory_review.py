@@ -1,0 +1,155 @@
+"""Looks back at a finished task, while Juno is idle, for something worth remembering.
+
+The model only suggests. It sees the user's own words and which steps were taken, never what a
+page, file or app said, and its suggestions go through the checks in memory.py and here.
+Most tasks are never looked at: plain code first decides whether there could be anything.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from collections.abc import Callable
+
+from memory import FILE_LIMIT, Memory, Refused, _run_of, check_said
+
+# What the user says when something should be kept, or dropped, straight away.
+ASKS = re.compile(r"\b(remember|don'?t forget|do not forget|memori[sz]e|keep in mind|bear in mind|make a note|note that|for (the )?future|from now on|in future"
+                  r"|learn (this|that|how)|save (this|that|it|the steps|how))\b", re.IGNORECASE)
+DROPS = re.compile(r"\b(forget|unlearn|don'?t remember|do not remember|stop remembering|(delete|remove|clear|wipe|drop)\b.{0,40}\b(memor\w+|remember\w*|skill|note))\b", re.IGNORECASE)
+_LASTING = re.compile(r"\bi('?m| am| like| love| hate| prefer| always| never| usually| live| work| use| want you| don'?t (like|want|eat|drink|use))\b|\bmy \w+( \w+){0,3} (is|are|was|goes|lives|works|likes|has)\b"
+                      r"|\bcall me\b|\b(always|never|instead of|rather than|every time|whenever|by default|next time|the way i)\b|\bi'?d rather\b", re.IGNORECASE)
+_UNHAPPY = re.compile(r"\b(wrong|not what|didn'?t work|doesn'?t work|not working|undo|that'?s not|incorrect|you (missed|forgot|broke|didn'?t)|failed|try again|stop)\b", re.IGNORECASE)
+# Reading these can put someone else's words in the model's head.
+WEB = {"web_search", "web_fetch"}
+LEAST_STEPS = 3
+_SAID_ROOM, _STEPS_ROOM = 1800, 1400
+
+_ASK = """You keep a small memory for Juno, an assistant on the user's PC. Below is what the user said in one finished task{steps_too}. Decide what is worth keeping for months.
+
+A fact is worth keeping only if the user said it themselves and it will matter in other tasks: a lasting preference, something they like, hate or avoid, how they want things done, or a fact about them. Give each fact its own entry. Not worth keeping: what this one task was about, one-off choices, questions, guesses, moods, news, what was in a message to someone, anything about passwords or permissions. Usually nothing is worth keeping.{skill}
+
+Already known, so don't repeat it. To add to one of these, use exactly the same "about":
+{known}
+
+Answer with JSON only:
+{{"facts": [{{"text": "one short sentence in the user's own words, starting with 'The user' or 'Their'", "about": "topic in 1 to 4 words", "words": ["2 to 6 words that would come up when this matters"], "always": false}}], "skill": null}}
+"always" is only for a fact that matters in nearly every task, such as the user's name or language. With nothing to keep: {{"facts": [], "skill": null}}"""
+_SKILL = """
+
+The task also worked. If the steps would help to do the same kind of task again, add a skill: {"about": "when to use it, such as: send a Discord message", "words": ["2 to 4 cues, each one or two words the user would say, such as: discord message"], "text": "numbered short steps that worked, in general terms, without this task's names, message texts or dates"}. Leave out detours. For something anyone would do in one obvious step, use null."""
+
+
+def said_in(data: dict, since: int = 0) -> list[str]:
+    """Everything the user typed or said in this task."""
+    first = [data.get("task", "")] if not since else []
+    return first + [s["text"] for s in data.get("steps", [])[since:] if s["kind"] == "user"]
+
+
+def _tools(data: dict, since: int = 0) -> list[dict]:
+    return [s for s in data.get("steps", [])[since:] if s["kind"] == "tool" and s.get("tool") != "memory"]
+
+
+def _typed(data: dict) -> str:
+    return " \n ".join(s["did"]["text"] for s in data.get("steps", []) if s["kind"] == "tool" and (s.get("did") or {}).get("text"))
+
+
+def worked(data: dict, since: int = 0) -> bool:
+    """Only when nothing went wrong, and the user didn't complain."""
+    steps = _tools(data, since)
+    return (data.get("status") == "done" and not data.get("error") and len(steps) >= LEAST_STEPS
+            and all(s.get("status") == "done" for s in steps) and not any(s["tool"] in WEB for s in _tools(data))
+            and not any(_UNHAPPY.search(t) for t in said_in(data, 1)))
+
+
+def worth_a_look(data: dict) -> bool:
+    since = data.get("reviewed", 0)
+    if data.get("schedule") or data.get("status") != "done":
+        return False
+    return bool(data.get("learn")) or any(_LASTING.search(t) or ASKS.search(t) for t in said_in(data, since)) or worked(data, since)
+
+
+def check_skill(text: str, data: dict) -> None:
+    """The steps may not be copied from something it read, or hold what was typed for someone."""
+    outputs = " \n ".join(s.get("output", "") for s in _tools(data))
+    said = " ".join(said_in(data)).lower()
+    if _run_of(text, outputs, 5):
+        raise Refused("Not saved: those words come from a page, file or app, not from the user or from your own steps.")
+    if _run_of(text, _typed(data), 3):
+        raise Refused("Not saved: leave out what was typed or sent.")
+    if any(u.lower() not in said for u in re.findall(r"(?:https?://|www\.)\S+", text)):
+        raise Refused("Not saved: leave out links that the user didn't give.")
+
+
+def check_fact(text: str, data: dict) -> None:
+    check_said(text, said_in(data))
+    if _run_of(text, _typed(data), 4):
+        raise Refused("Not saved: that was part of a message.")
+
+
+def did(tool: str, args: dict) -> dict:
+    """The agent's own choices in a step, for a skill. Never what a window or page showed."""
+    keep = {k: str(args[k])[:200] for k in ("command", "path", "from", "to", "name", "window", "keys", "direction", "scene") if args.get(k)}
+    return keep | ({"text": str(args["text"])[:2000]} if tool == "type_text" and args.get("text") else {})
+
+
+def _steps(data: dict, since: int) -> str:
+    lines = []
+    for n, step in enumerate(_tools(data, since), 1):
+        args = {k: v for k, v in (step.get("did") or {}).items() if k != "text"}
+        lines.append(f"{n}. {step['tool']} {', '.join(f'{k}: {v}' for k, v in args.items())}".strip())
+    return "\n".join(lines)[:_STEPS_ROOM]
+
+
+def question(data: dict, memory: Memory) -> list[dict]:
+    since = data.get("reviewed", 0)
+    skill = worked(data, since)
+    always, cues = memory.load()
+    known = "\n".join([f"- {a}" for a in always] + [f"- about: {c.about}" for c in cues]) or "- nothing yet"
+    said = "\n".join(f"- {t}" for t in said_in(data, since))[-_SAID_ROOM:]
+    text = f"What the user said:\n{said}" + (f"\n\nThe steps that were taken, in order:\n{_steps(data, since)}" if skill else "")
+    # Without format(), which would trip over the braces in the skill's example.
+    ask = _ASK.replace("{steps_too}", " and the steps that were taken" if skill else "").replace("{skill}", _SKILL if skill else "").replace("{known}", known)
+    return [{"role": "system", "content": ask.replace("{{", "{").replace("}}", "}")}, {"role": "user", "content": text}]
+
+
+def keep(answer: str, data: dict, memory: Memory) -> list[str]:
+    """Checks each suggestion and saves the good ones. Returns what was saved."""
+    try:
+        found = json.loads(answer[answer.index("{"):answer.rindex("}") + 1])
+    except ValueError:
+        return []
+    saved = []
+    facts = found.get("facts") if isinstance(found, dict) else None
+    for fact in (facts if isinstance(facts, list) else [])[:3]:
+        try:
+            text = str(fact["text"])
+            check_fact(text, data)
+            saved.append(memory.remember(text, str(fact.get("about") or ""), fact.get("words") or (), always=fact.get("always") is True))
+        except (Refused, KeyError, TypeError, AttributeError):
+            continue
+    skill = found.get("skill") if isinstance(found, dict) else None
+    if isinstance(skill, dict) and worked(data, data.get("reviewed", 0)):
+        try:
+            text = skill.get("text")
+            text = ("\n".join(map(str, text)) if isinstance(text, list) else str(text or ""))[:FILE_LIMIT["skills"]]
+            check_skill(f"{text}\n{skill.get('about')}", data)
+            saved.append(memory.remember(text, str(skill.get("about") or ""), skill.get("words") or (), kind="skills"))
+        except (Refused, TypeError, AttributeError):
+            pass
+    return saved
+
+
+def ask_model(llm, messages: list[dict], stop: threading.Event, opened: Callable = lambda stream: None) -> str:
+    """The model's answer, or nothing when the user needs Juno."""
+    answer = ""
+    stream = llm.create_chat_completion(messages=messages, stream=True, max_tokens=500)
+    try:
+        for chunk in stream:
+            if stop.is_set():
+                return ""
+            answer += (chunk["choices"][0].get("delta") or {}).get("content") or ""
+    finally:
+        stream.close()
+    return answer

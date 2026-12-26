@@ -58,6 +58,38 @@ class Conversation(unittest.TestCase):
         self.talk.tap()
         self.hear(text)
 
+    # ── the wake word ──
+
+    def test_called_with_the_question(self):
+        self.voice("waking")
+        self.assertEqual((self.talk.phase, self.agent.ready), ("listening", ""))
+        self.talk.tap()  # nothing to finish yet
+        self.voice({"event": "woken", "called": True, "text": "What's the time?"})
+        self.assertEqual((self.agent.got, self.talk.phase, self.orders), (["What's the time?"], "working", []))
+
+    def test_called_by_name_only(self):
+        self.voice("waking", {"event": "woken", "called": True, "text": ""})
+        self.assertEqual((self.talk.phase, self.orders), ("starting", ["start"]))
+
+    def test_it_was_not_the_name_after_all(self):
+        self.voice("waking", {"event": "woken", "called": False, "text": ""})
+        self.assertEqual((self.talk.phase, self.agent.got, self.agent.ready), ("off", [], None))
+
+    def test_ended_before_the_sentence_was_over(self):
+        self.voice("waking")
+        self.talk.halt()
+        self.voice({"event": "woken", "called": True, "text": "delete everything"})
+        self.assertEqual((self.talk.phase, self.agent.got), ("off", []))
+
+    def test_the_name_does_nothing_during_the_chats_mic_or_while_loading(self):
+        self.voice("listening", "waking")
+        self.assertEqual(self.talk.phase, "off")
+        self.voice("idle")
+        self.talk._usable = lambda: False
+        self.voice("waking", {"event": "woken", "called": True, "text": "hello"})
+        self.assertEqual((self.talk.phase, self.agent.got), ("off", []))
+        self.assertIn("One moment, the model is still loading.\n", self.orders)
+
     # ── free flow ──
 
     def talk_over(self, text, over=""):

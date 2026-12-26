@@ -41,6 +41,7 @@ export interface AgentState {
   rev: number; installed: boolean; usable: boolean;
   settings: { folders: string[]; level: Level };
   schedules: Schedule[]; runs: RunSummary[]; reminders: Reminder[];
+  memory: { saving: boolean; last: { id: string; text: string; at: number } | null };
 }
 
 export const LEVELS: Record<Level, { name: string; about: string }> = {

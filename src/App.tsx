@@ -7,6 +7,7 @@ import { VoiceView } from "./components/VoiceView";
 import { LatestButton } from "./components/LatestButton";
 import { useStickToBottom } from "./hooks/useStickToBottom";
 import { ChatGlyph, GearGlyph, MicGlyph, OrbitGlyph, PanelGlyph } from "./components/Glyphs";
+import { MemoryNote } from "./components/MemoryNote";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { OrbitChart } from "./components/OrbitChart";
 import { WindowControls } from "./components/WindowControls";
@@ -688,6 +689,7 @@ export default function App() {
         onAgentChanged={refreshAgent}
         voice={voice}
       />
+      <MemoryNote last={agent?.memory.last ?? null} onChanged={refreshAgent} />
       <FileBrowser open={showFileBrowser} onClose={() => setShowFileBrowser(false)} onSelect={applyModelPath} initialPath={modelPath} />
     </div>
   );

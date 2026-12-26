@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use tauri::window::Color;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -186,6 +187,13 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<CommandChild, String> {
     Ok(child)
 }
 
+/// Dropping the child closes its stdin, which tells the sidecar to free the GPU, remove
+/// its temporary files and exit. Killing it would skip all that.
+fn free_sidecar(app: &tauri::AppHandle) {
+    let child = app.state::<SidecarState>().0.lock().unwrap().take();
+    drop(child);
+}
+
 /// Restart the sidecar on demand (exposed to the frontend if ever needed).
 #[tauri::command]
 fn restart_sidecar(app: tauri::AppHandle, state: State<'_, SidecarState>) -> Result<(), String> {
@@ -210,6 +218,12 @@ pub fn run() {
             // Juno ends with its main window, so the small one must not keep it open.
             if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
                 close_orb(window.app_handle());
+                free_sidecar(window.app_handle());
+                // Closed while minimised, the window can take minutes to go.
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_secs(5));
+                    std::process::exit(0);
+                });
             }
         })
         .setup(|app| {
@@ -231,12 +245,8 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Juno")
         .run(|app_handle, event| {
-            // Dropping the child closes its stdin, which tells the sidecar to free the
-            // GPU, remove its temporary files and exit. Killing it would skip all that.
             if let RunEvent::Exit = event {
-                let state = app_handle.state::<SidecarState>();
-                let child = state.0.lock().unwrap().take();
-                drop(child);
+                free_sidecar(app_handle);
             }
         });
 }

@@ -18,3 +18,8 @@ backups/
 scripts/model-path.local.bat
 *.log
 .env*
+
+# What Juno remembers about someone is never for the repository
+cues.md
+/memory/
+.juno/
