@@ -107,7 +107,7 @@ export default function App() {
   const voice = useVoice((text) => {
     spokenRef.current = true;
     setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-  }, view === "voice" && !still);
+  });
   const openVoice = voice.open;
   useEffect(() => (health?.voice ? openVoice() : undefined), [health?.voice, openVoice]);
   const { state: voiceState, cancel: cancelVoice, talk, converse } = voice;
@@ -606,7 +606,7 @@ export default function App() {
         )}
 
         {view === "voice" ? (
-          <VoiceView talk={talk} level={voice.level} mood={voice.mood} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
+          <VoiceView talk={talk} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
         ) : view === "agent" ? (
           <AgentView state={agent} run={run} openRun={openRun} onOpen={setOpenRun} refresh={refreshAgent} />
         ) : (

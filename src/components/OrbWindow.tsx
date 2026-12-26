@@ -14,7 +14,7 @@ const call = (command: string, args?: Record<string, unknown>) => { if (isTauri(
 /** The small Juno on top of other windows, while you talk or when a reminder is due. */
 export function OrbWindow() {
   useTheme();
-  const { talk, mood, level, converse, open } = useVoice(() => {}, true);
+  const { talk, converse, open } = useVoice(() => {});
   const { state, refresh } = useAgent(null, false, false);
   useEffect(() => open(), [open]);
 
@@ -55,7 +55,7 @@ export function OrbWindow() {
       {(on || due) && (
         <div className="group relative size-[132px] shrink-0">
           <div className="absolute left-0 top-0 origin-top-left scale-[.44]">
-            <JunoOrb phase={talk.phase} mood={mood} level={level} onPress={() => { if (!dragged.current) void converse("tap"); }} />
+            <JunoOrb phase={talk.phase} onPress={() => { if (!dragged.current) void converse("tap"); }} />
           </div>
           {on && (
             <button type="button" aria-label="End conversation" title="End conversation" onClick={() => void converse("end")}

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { LEVELS, type AgentState, type Run } from "../lib/agent";
 import { api } from "../lib/api";
-import { VOICE_SAVED, type Mood, type Talk } from "../lib/voice";
+import { VOICE_SAVED, type Talk } from "../lib/voice";
 import { ApprovalCard } from "./agent/ApprovalCard";
 import { JunoOrb } from "./JunoOrb";
 import { Markdown } from "./Markdown";
@@ -10,9 +10,6 @@ import { doing } from "./agent/RunView";
 
 interface Props {
   talk: Talk;
-  /** How loud you are, or Juno while it talks. 0 to 1. */
-  level: number;
-  mood: Mood;
   converse: (order: "tap" | "stop" | "end" | "fresh") => void;
   run: Run | null;
   agent: AgentState | null;
@@ -58,7 +55,7 @@ function useSwitches() {
 }
 
 /** Talking with the agent out loud: one big mic, and what is being said. */
-export function VoiceView({ talk, level, mood, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
+export function VoiceView({ talk, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
   const { phase } = talk;
   const { on: { flow, wake }, setFlow, error: switchError } = useSwitches();
   const on = phase !== "off";
@@ -85,7 +82,7 @@ export function VoiceView({ talk, level, mood, converse, run, agent, ready, inst
     <div className="relative min-h-0 flex-1 overflow-y-auto">
       <div className="flex min-h-full flex-col items-center justify-center px-6 py-8 text-center">
         <div className={asking ? "-my-10 scale-[.6]" : ""}>
-          <JunoOrb phase={phase} mood={mood} level={level} onPress={() => converse("tap")} disabled={!ready && !on} />
+          <JunoOrb phase={phase} onPress={() => converse("tap")} disabled={!ready && !on} />
         </div>
 
         <div role="status">

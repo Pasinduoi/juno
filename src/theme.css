@@ -94,7 +94,7 @@
    Loops only move whole layers (transform/opacity), so the graphics card slides
    finished pictures around instead of redrawing. They stop when the window is
    in the background: App sets data-still on the root. */
-[data-still] :is(.moon, .talk-orbit, .talk-button, .task-orbit, .orbiter i, .beacon, .mascot, .mascot-spin),
+[data-still] :is(.moon, .task-orbit, .orbiter i, .beacon, .mascot, .mascot-spin),
 [data-still] .beacon::after { animation-play-state: paused !important; }
 
 @keyframes turn { to { transform: rotate(360deg); } }
@@ -124,35 +124,22 @@
 .voice-level i:is(:first-child, :last-child) { --part: .45; }
 .voice-level i:is(:nth-child(2), :nth-child(4)) { --part: .75; }
 
-/* The big mic of the voice page and the small one on top of other windows. Its rings and
-   button follow your voice, then Juno's, and --lively, --tilt and the shape follow its mood. */
-.talk-mic { --lively: 1; position: relative; display: grid; place-items: center; width: 300px; height: 300px; }
+/* The big mic of the voice page and the small one on top of other windows. It keeps still. */
+.talk-mic { position: relative; display: grid; place-items: center; width: 300px; height: 300px; }
 .talk-mic > * { grid-area: 1 / 1; }
-.talk-ring { width: 156px; height: 156px; border: 1.5px solid var(--color-red); border-radius: 50%; opacity: calc(.75 - var(--n) * .2); transform: scale(calc(1 + var(--level) * var(--n) * .3 * var(--lively))); transition: transform .12s linear, opacity .3s; pointer-events: none; }
 .talk-orbit { position: relative; width: 224px; height: 224px; border: 1px dashed var(--color-ink-3); border-radius: 50%; pointer-events: none; }
 .talk-orbit::after { content: ""; position: absolute; top: -6px; left: 50%; width: 12px; height: 12px; margin-left: -6px; border-radius: 50%; background: var(--color-red); }
-.talk-orbit[data-on] { animation: turn 2.4s linear infinite; }
-.talk-button { z-index: 1; display: grid; place-items: center; width: 148px; height: 148px; border-radius: 50%; color: var(--color-sheet); background: var(--color-ink);
-  scale: calc(1 + var(--level) * .12 * var(--lively)); transition: background-color .3s, transform .15s, rotate .4s, scale .1s linear, border-radius .5s; }
+.talk-button { z-index: 1; display: grid; place-items: center; width: 148px; height: 148px; border-radius: 50%; color: var(--color-sheet); background: var(--color-ink); }
 .talk-button:hover:not(:disabled), [data-phase="listening"] .talk-button { background: var(--color-red); }
-.talk-button:active:not(:disabled) { transform: scale(.97); }
 .talk-button:disabled { opacity: .35; }
 .talk-voice { display: inline-flex; align-items: center; gap: 6px; height: 56px; }
-.talk-voice i { width: 7px; height: 100%; background: currentColor; transform: scaleY(max(.14, calc(var(--level) * var(--part, 1)))); transition: transform .09s linear; }
-.talk-voice i:is(:first-child, :last-child) { --part: .45; }
-.talk-voice i:is(:nth-child(2), :nth-child(4)) { --part: .75; }
-[data-phase="speaking"][data-mood="bright"] { --lively: 1.5; }
-[data-phase="speaking"][data-mood="curious"] .talk-button { rotate: -12deg; border-radius: 50% 50% 50% 38%; }
-[data-phase="speaking"][data-mood="laugh"] { --lively: 1.7; }
-[data-phase="speaking"][data-mood="laugh"] .talk-button { background: var(--color-red); animation: giggle .28s ease-in-out infinite; }
-[data-phase="speaking"][data-mood="sigh"] { --lively: .4; }
-[data-phase="speaking"][data-mood="sigh"] .talk-button { border-radius: 50% 50% 46% 46% / 58% 58% 42% 42%; animation: droop 2.4s ease-in-out; }
-[data-mood="down"] .talk-button { opacity: .7; }
-@keyframes giggle { 0%, 100% { rotate: -5deg; translate: 0 0; } 50% { rotate: 5deg; translate: 0 -7px; } }
-@keyframes droop { 40% { translate: 0 10px; } }
+.talk-voice i { width: 7px; height: 100%; background: currentColor; }
+.talk-voice i:is(:first-child, :last-child) { height: 35%; }
+.talk-voice i:is(:nth-child(2), :nth-child(4)) { height: 68%; }
 
 /* Only the small Juno shows in its window. */
 [data-orb], [data-orb] body { background: transparent; }
+[data-orb] .talk-orbit { display: none; }
 
 .switch { appearance: none; position: relative; width: 44px; height: 24px; flex-shrink: 0; border: 1px solid var(--color-ink); border-radius: 12px; cursor: pointer; transition: background-color .2s; }
 .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--color-ink); transition: transform .2s, background-color .2s; }

@@ -16,24 +16,21 @@ export interface Talk {
   heard: string;
   note: string;
 }
-/** How Juno sounds right now, for the way it moves. */
-export type Mood = "calm" | "bright" | "curious" | "laugh" | "sigh" | "down";
 const NO_TALK: Talk = { phase: "off", run: "", heard: "", note: "" };
 type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };
 
 const NOTE_TIME = 5000;
 
 /** Dictation, reading aloud and conversations, done by voice.py on this PC. `onText` gets what
- *  was said. `watching` is false while the conversation isn't on screen, to save work. */
-export function useVoice(onText: (text: string) => void, watching: boolean) {
+ *  was said. */
+export function useVoice(onText: (text: string) => void) {
   const [state, setState] = useState<VoiceState>("off");
   const [level, setLevel] = useState(0);
   const [note, setNote] = useState("");
   const [talk, setTalk] = useState<Talk>(NO_TALK);
-  const [mood, setMood] = useState<Mood>("calm");
   const heard = useRef(onText);
-  const levels = useRef(true);
-  useEffect(() => { heard.current = onText; levels.current = talk.phase === "off" ? state !== "speaking" : watching; });
+  const levels = useRef(true);           // only dictation in Chat shows how loud you are
+  useEffect(() => { heard.current = onText; levels.current = talk.phase === "off" && state !== "speaking"; });
 
   const events = useRef<AbortController | null>(null);
   const waiting = useRef<Order[]>([]);
@@ -48,12 +45,10 @@ export function useVoice(onText: (text: string) => void, watching: boolean) {
   const handle = useCallback((e: VoiceEvent) => {
     if (e.event === "listening" || e.event === "transcribing" || e.event === "speaking") setState(e.event);
     else if (e.event === "level") { if (levels.current) setLevel(Number(e.value ?? 0)); }
-    else if (e.event === "mood") setMood(e.value as Mood);
     else if (e.event === "talk") {
       const now = e as unknown as Talk;
       setTalk(now);
       setLevel(0);
-      if (now.phase !== "speaking") setMood(now.note ? "down" : "calm");
     }
     else if (e.event === "text") heard.current(e.text ?? "");
     else if (e.event === "nothing_heard") setNote("I didn't hear anything. Try again a bit closer to the mic.");
@@ -139,7 +134,7 @@ export function useVoice(onText: (text: string) => void, watching: boolean) {
     hush: () => void send({ do: "hush" }),
   }), [send, converse]);
 
-  return { state, level, mood, note, talk, open, ...actions };
+  return { state, level, note, talk, open, ...actions };
 }
 
 export type VoiceControls = ReturnType<typeof useVoice>;

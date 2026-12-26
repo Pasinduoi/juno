@@ -1,24 +1,13 @@
-import type { CSSProperties } from "react";
-import type { Mood, Talk } from "../lib/voice";
+import type { Talk } from "../lib/voice";
 import { MicGlyph } from "./Glyphs";
 
-interface Props {
-  phase: Talk["phase"];
-  mood: Mood;
-  /** How loud you are while Juno listens, or Juno while it talks. 0 to 1. */
-  level: number;
-  onPress: () => void;
-  disabled?: boolean;
-}
+interface Props { phase: Talk["phase"]; onPress: () => void; disabled?: boolean }
 
-/** The big mic. It moves with your voice, and with Juno's voice and mood. */
-export function JunoOrb({ phase, mood, level, onPress, disabled }: Props) {
-  const busy = phase === "working" || phase === "writing" || phase === "starting";
-  const sounding = phase === "listening" || phase === "speaking";
+/** The big mic. It keeps still: red means that it's listening, bars that Juno is talking. */
+export function JunoOrb({ phase, onPress, disabled }: Props) {
   return (
-    <span className="talk-mic shrink-0" data-phase={phase} data-mood={mood} style={{ "--level": sounding ? level : 0 } as CSSProperties}>
-      {sounding && [1, 2, 3].map((n) => <span key={n} aria-hidden className="talk-ring" style={{ "--n": n } as CSSProperties} />)}
-      {!sounding && <span aria-hidden className="talk-orbit" data-on={busy || undefined} />}
+    <span className="talk-mic shrink-0" data-phase={phase}>
+      <span aria-hidden className="talk-orbit" />
       <button type="button" onClick={onPress} disabled={disabled} className="talk-button"
         aria-label={phase === "off" ? "Start talking" : phase === "listening" ? "Finish speaking" : "Interrupt and talk"}>
         {phase === "speaking"
