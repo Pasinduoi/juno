@@ -98,6 +98,7 @@ Rules for speaking:
 - Before work that takes several steps, say in a few words what you are about to do. Don't comment on every step after that. End with just the result, not a summary.
 - Their words come from speech recognition, so names and unusual words may be written wrong. Work out what they meant. If it still isn't clear, ask one short question instead of guessing.
 - They may cut you off while you talk. Then forget the rest of what you were saying and go on with what they say now.
+- When they are done talking to you, and that is all their words say ("right, I'm off to bed", "leave me be now", "I'll let you go"), answer with exactly <end> and nothing else: no goodbye, no last joke. Juno then turns the mic off and goes quiet. If there is also a request in it, do that first, say the result in one short sentence and put <end> after it. A pause, a complaint, or being done with one job is not the end of the conversation.
 - Just do what they ask, and only that. A remark or a complaint is not a request: at "my downloads are a mess", say something back and offer to help, but change nothing until they say so. Words they taught you, as in "when I say…", are a request. Before something is sent or deleted for good, Juno itself asks them to confirm that step out loud, so don't ask as well."""
 
 # The model can only go on from where its last answer ended. This small exchange, while the user
@@ -107,6 +108,15 @@ _WARM_UP = "(A spoken conversation begins. The user will talk in a moment. Say o
 _SOUNDS = """
 - Your voice can make a sound where you write <laugh>, <sigh> or <breath>. Use one only where a person really would, such as <laugh> at something funny or <sigh> before a sarcastic remark, at most one in an answer, and never with serious or bad news. Most answers have none. Never mention that you can do this."""
 _SOUND = re.compile(r"<(?:laugh|sigh|breath)>[ ]?")
+# What the model writes when the user is done talking. It is never shown or spoken.
+END = "<end>"
+
+
+def split_end(text: str) -> tuple[str, str]:
+    """The words that can be passed on now, and the end of them that may still become END."""
+    text = text.replace(END, "")
+    held = next((n for n in range(len(END) - 1, 0, -1) if text.endswith(END[:n])), 0)
+    return (text[:-held], text[-held:]) if held else (text, "")
 
 _SENDING = {
     "full": "It sends at once and can't be taken back, so check the person and the exact words first.",
@@ -235,6 +245,7 @@ class Run:
         self._write_lock = threading.Lock()
         self._pending: dict[str, dict] = {}  # approval id -> {event, answer, key}
         self._text_step: dict | None = None
+        self._held, self._end_said = "", False
         self._error = ""
         self._stopping = ""
         self._repeats = Repeats()
@@ -496,8 +507,11 @@ class Run:
                     self._text_step = self.step("text", text="")
                 self._text_step["text"] += part.get("delta", "")
                 if self.data.get("voice"):  # heard, not shown
-                    self._text_step["text"] = _SOUND.sub("", self._text_step["text"])
-                self.manager.tell(self.data["id"], "text", part.get("delta", ""))
+                    self._text_step["text"] = _SOUND.sub("", self._text_step["text"]).replace(END, "")
+                self._end_said = self._end_said or END in self._held + part.get("delta", "")
+                words, self._held = split_end(self._held + part.get("delta", ""))
+                if words.strip() or (words and self._text_step["text"].strip()):
+                    self.manager.tell(self.data["id"], "text", words)
                 self.touch(save=False)
         elif kind == "message_end":
             message = event.get("message") or {}
@@ -505,8 +519,12 @@ class Run:
                 if self._text_step and not self._text_step["text"].strip():
                     self.data["steps"].remove(self._text_step)
                 if self._text_step:
+                    if self._held:
+                        self.manager.tell(self.data["id"], "text", self._held)
                     self.manager.tell(self.data["id"], "text_end")
-                self._text_step = None
+                if self._end_said:
+                    self.manager.tell(self.data["id"], "end")
+                self._text_step, self._held, self._end_said = None, "", False
                 self._error = message.get("errorMessage", "") if message.get("stopReason") == "error" else ""
                 self.touch()
         elif kind == "tool_execution_start":

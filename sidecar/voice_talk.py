@@ -20,7 +20,21 @@ from collections.abc import Callable
 WAIT = 30  # seconds to wait for the first word
 PAUSE = 1.2  # seconds of quiet that end your turn
 QUIET_ENDS = 2  # this many times without a word, and the mic goes off
-_GOODBYES = {"goodbye", "bye", "bye bye", "goodbye juno", "bye juno", "stop listening", "end conversation", "end the conversation"}
+# Said on their own, or together and with small words around them, these end the conversation.
+_ENDS = re.compile(r"""\b(?:
+    good\ ?bye|bye(?:\ bye)?|good\ ?night|see\ (?:you|ya)|(?:talk|speak)\ to\ you|(?:talk|speak|catch\ you)\ (?:later|soon|tomorrow)
+    |thats\ (?:all|it|enough|everything)|(?:that\ will|thatll|that\ would|thatd)\ be\ all|(?:im|i\ am|we\ are|were|all)\ (?:done|finished|good|sorted|set)
+    |nothing\ (?:else|more)|no\ more|(?:i\ )?(?:dont|do\ not)\ need\ (?:anything(?:\ else)?|you)(?:\ any\ ?more)?
+    |(?:stop|quit)\ (?:listening|responding|replying|answering)|dont\ (?:reply|respond|answer)|no\ need\ to\ (?:reply|respond|answer)
+    |(?:lets\ )?(?:end|stop|finish|close)\ (?:the\ |this\ |our\ )?(?:conversation|chat)|(?:conversation|chat)\ over|over\ and\ out
+    |go\ (?:away|to\ sleep|back\ to\ sleep)|leave\ me\ (?:alone|be)|you\ can\ (?:go|stop|rest|sleep)(?:\ now)?|never\ ?mind|forget\ (?:it|about\ it)
+    |thank\ you|thanks|cheers|ta)\b""", re.VERBOSE)
+_SMALL_TALK = set("juno ok okay so right alright well no nope yeah yep yes oh um uh and then now for from me us you i think really just actually please "
+                  "very much a lot lots ever great cool nice perfect brilliant lovely later today tonight tomorrow soon mate love again with there here the moment time being "
+                  "have good day evening night one".split())
+_CANCEL = re.compile(r"\b(never ?mind|forget (it|about it))\b")
+_THANKS = re.compile(r"\b(thank you|thanks|cheers|ta)\b")
+_PARTING = re.compile(r"\b(good ?bye|bye|(stop|quit) (listening|responding|replying|answering)|(end|close) (the |this |our )?(conversation|chat))\b")
 _HUSH = {"stop", "juno stop", "stop juno", "stop talking", "be quiet", "quiet", "shut up", "okay stop", "ok stop", "stop it", "stop stop"}
 _YES = re.compile(r"(oh |um |uh |well )?(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|send it|delete it|confirm|correct)\b")
 _NOT_YES = re.compile(r"\b(no|nope|not|dont|wait|stop|cancel|but|actually|instead|change|except|only|never|hold|different|wrong)\b")
@@ -30,6 +44,17 @@ def means_yes(text: str) -> bool:
     """Only a clear yes with nothing against it."""
     words = re.sub(r"[^a-z ]", "", text.lower().replace("-", " ")).strip()
     return bool(_YES.match(words)) and not _NOT_YES.search(words)
+
+
+def _plain(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z ]", "", text.lower().replace("-", " ").replace(",", " ").replace(".", " ")).split())
+
+
+def means_end(text: str) -> bool:
+    """Only words for being finished: "ok thanks, that's all for now". Anything more is for the agent."""
+    words = _plain(text)
+    rest, found = _ENDS.subn(" ", words)
+    return bool(found) and all(w in _SMALL_TALK for w in rest.split())
 
 
 def summary(data: dict) -> str:
@@ -73,6 +98,7 @@ class Talk:
         self._chat_voice = False  # the chat is using the voice program
         self._waking = False  # its name was heard, and the rest of the sentence is coming
         self._usable = usable
+        self._ending = False  # the agent took the last words as the end of the conversation
 
     def state(self) -> dict:
         return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note}
@@ -98,7 +124,7 @@ class Talk:
 
     def _start_turn(self) -> None:
         self._quiet, self.note = 0, ""
-        self._muted = True
+        self._muted, self._ending = True, False
         self._listen()
 
     def stop(self) -> None:
@@ -123,7 +149,7 @@ class Talk:
             if self.phase == "off":
                 return
             self._reading, self._next, self._skip_idle, self.note = "", "", False, note
-            self._hearing = self._waking = False
+            self._hearing = self._waking = self._ending = False
             self._show("off")
             for do in ("cancel", "hush", "say_end"):
                 self._order({"do": do}, start=False)
@@ -266,7 +292,9 @@ class Talk:
 
     def _next_turn(self) -> None:
         """Juno has finished: first any news, then it's your turn."""
-        if self._news:
+        if self._ending:
+            self.end()
+        elif self._news:
             text, self._news, self._muted = "\n".join(self._news), [], False
             self._show("working")
             self._say(text + "\n")
@@ -333,6 +361,12 @@ class Talk:
     def _say_to_agent(self, text: str, over: str = "") -> None:
         self.heard, self.note, self._quiet = text, "", 0
         self._muted = self._mute_rest = self._writing
+        self._ending = False
+        if self._question and _PARTING.search(_plain(text)) and means_end(text):
+            question, self._question = self._question, ""
+            self._manager.decide(question, "deny", text)
+            self.end()
+            return
         if self._question:
             question, self._question = self._question, ""
             self._muted = False
@@ -341,8 +375,18 @@ class Talk:
             self._show("working")
             self._guard()
             return
-        if re.sub(r"[^a-z ]", "", text.lower()).strip() in _GOODBYES:
+        if _plain(text) in _HUSH and self._live:  # the mic was pressed while it worked
+            self._muted = True
+            self._show("working")
+            self._manager.stop(self.run)
+            return
+        # While it still works, thanks alone is only polite, and "never mind" means the work too.
+        polite = self._live and not means_end(_THANKS.sub(" ", _plain(text)))
+        if _plain(text) in _HUSH or means_end(text) and not polite and not self._taught(text):
+            drop = self._live and _CANCEL.search(_plain(text))
             self.end()
+            if drop:
+                self._manager.stop(self.run)
             return
         try:
             if self.run in self._manager.runs:
@@ -358,6 +402,14 @@ class Talk:
         self._show("working")
         self._guard()
 
+    def _taught(self, text: str) -> bool:
+        """The user may have given such words a meaning: "when I say good night, turn off the lamp"."""
+        words = re.sub(r"^((ok|okay|hey|right|so) )*(juno )?|( juno| now| then)+$", "", _plain(text))
+        try:
+            return self._manager.memory.teaches(words)
+        except Exception:  # noqa: BLE001 - without memory they are only a goodbye
+            return False
+
     # ── what the agent reports ────────────────────────────────────────
 
     def on_agent(self, run: str, kind: str, text: str = "") -> None:
@@ -366,6 +418,9 @@ class Talk:
                 return
             if kind in ("text", "text_end", "done"):
                 self._writing = kind == "text"
+            if kind == "end":  # the agent understood that you are done; what it said is read first
+                self._ending = True
+                return
             if kind == "done":
                 self._live, self._question = False, ""
             elif kind == "ask":

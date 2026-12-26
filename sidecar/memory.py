@@ -285,6 +285,12 @@ class Memory:
                 found.append((sum(.5 + .5 * len(h) for h in hits) + .3 * also, cue))
         return [c for _, c in sorted(found, key=lambda f: -f[0])[:MATCHES]]
 
+    def teaches(self, words: str) -> bool:
+        """Whether the user taught Juno something about just these words, such as "good night"."""
+        always, cues = self.load()
+        words = " ".join(words_in(words))
+        return bool(words) and any(f" {words} " in f" {' '.join(words_in(t))} " for t in [*always, *(w for c in cues for w in [*c.words, self.body(c)])])
+
     def tease(self, message: str, skip: Iterable[str] = ()) -> str:
         """The habit that has most to do with this message, if any."""
         roots, skip = set(_roots(message)) - _BLAND, set(skip)
