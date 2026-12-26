@@ -76,7 +76,7 @@ function parseStoredChats(raw: string | null): Chat[] {
 }
 
 export default function App() {
-  const [chats, setChats] = useState<Chat[]>([]);
+  const [chats, setChats] = useState<Chat[]>(() => parseStoredChats(localStorage.getItem("terminal_chats")));
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
@@ -87,7 +87,10 @@ export default function App() {
   const [statusMessage, setStatusMessage] = useState("Starting");
   const [switchingModel, setSwitchingModel] = useState(false);
   const [showSidebar, setShowSidebar] = useState(false);
-  const [sidebarWidth, setSidebarWidth] = useState(256);
+  const [sidebarWidth, setSidebarWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("sidebarWidth"));
+    return saved >= 200 && saved <= 480 ? saved : 380;
+  });
   const [hereticActive, setHereticActive] = useState(false);
   const [pendingImage, setPendingImage] = useState<string | null>(null);
   const [internetEnabled, setInternetEnabled] = useState<boolean>(
@@ -100,7 +103,9 @@ export default function App() {
   const [openRun, setOpenRun] = useState<string | null>(null);
   const [theme, setTheme] = useTheme();
   const still = useStill();
-  useCalmMotion(still);
+  // Behind the open sidebar nothing moves, so the graphics card blurs it once and not on every frame.
+  const resting = still || (showSidebar && view === "chat");
+  useCalmMotion(resting);
 
   // Spoken words wait in the message box, and the answer to them is read aloud.
   const spokenRef = useRef(false);
@@ -150,29 +155,15 @@ export default function App() {
     setThink(!think);
   };
 
-  useEffect(() => {
-    const savedWidth = Number(localStorage.getItem("sidebarWidth"));
-    if (savedWidth >= 200 && savedWidth <= 480) {
-      setSidebarWidth(savedWidth);
-    }
-  }, []);
-
   const abortRef = useRef<AbortController | null>(null);
   const autoLoadRef = useRef(false);
-  const chatsHydratedRef = useRef(false);
   const { box: chatBox, content: chatContent, away: scrolledUp, jump: jumpToLatest } =
     useStickToBottom<HTMLElement>(`${view}/${activeChatId}`);
 
   const activeChat = chats.find((c) => c.id === activeChatId) || null;
   const messages = activeChat?.messages || [];
 
-  // Load chats from localStorage (validated so bad data can't crash the UI)
-  useEffect(() => {
-    setChats(parseStoredChats(localStorage.getItem("terminal_chats")));
-    chatsHydratedRef.current = true;
-  }, []);
-
-  // Save chats to localStorage after initial load (avoids wiping history on refresh).
+  // Save chats to localStorage.
   // Strip image data URLs — they're display-only and would blow up storage.
   // Waits for a pause, because a reply changes the chats with every word. The key keeps
   // the app's old name so that existing chats still load.
@@ -187,7 +178,6 @@ export default function App() {
   }, []);
   const lastSaveRef = useRef(0);
   useEffect(() => {
-    if (!chatsHydratedRef.current) return;
     unsavedRef.current = chats;
     // At least every two seconds, so a crash can't lose a long reply.
     const wait = Math.max(0, Math.min(400, 2000 - (Date.now() - lastSaveRef.current)));
@@ -565,7 +555,7 @@ export default function App() {
   );
 
   return (
-    <div className="paper flex h-screen flex-col overflow-hidden text-ink" data-still={still || undefined}>
+    <div className="paper flex h-screen flex-col overflow-hidden text-ink" data-still={resting || undefined}>
       {/* Also the window's title bar: drag it to move Juno, double-click to maximise. The
           text lets clicks through, because only the marked element itself can be dragged. */}
       <header data-tauri-drag-region className={`relative z-10 flex h-14 shrink-0 select-none items-center border-b border-rule ${isTauri() ? "pr-[154px]" : "pr-4"}`}>

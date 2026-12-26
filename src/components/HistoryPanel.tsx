@@ -20,7 +20,7 @@ export function HistoryPanel({ open, width, chats, activeId, onResize, onClose, 
   const pick = (action: () => void) => () => { action(); onClose(); };
   return (
     <>
-      <div onClick={onClose} className={`absolute inset-0 z-20 bg-scrim/60 transition-opacity duration-300 ${open ? "opacity-100" : "pointer-events-none opacity-0"}`} />
+      <div onClick={onClose} className={`absolute inset-0 z-20 bg-scrim/60 backdrop-blur-[4px] transition-[opacity,visibility] duration-300 ${open ? "opacity-100" : "invisible opacity-0"}`} />
       <aside inert={!open} style={{ width }} aria-label="Chat history"
         className={`paper absolute inset-y-0 left-0 z-30 flex max-w-[85vw] flex-col border-r border-ink transition-transform duration-300 ease-orbit ${open ? "translate-x-0" : "-translate-x-full"}`}>
         <div className="p-4"><button type="button" onClick={pick(onNew)} className="btn w-full"><PlusGlyph size={15} />New chat</button></div>

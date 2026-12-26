@@ -9,7 +9,13 @@ const FRAME = 50; // ms, so 20 frames a second
  */
 export function useCalmMotion(still: boolean) {
   useEffect(() => {
-    if (still) return;
+    if (still) {
+      // The stylesheet stops its own loops. Those started by code have to be stopped here.
+      for (const animation of document.getAnimations()) {
+        if (!(animation instanceof CSSAnimation) && animation.effect?.getComputedTiming().iterations === Infinity) animation.pause();
+      }
+      return;
+    }
     let last = performance.now();
     const id = setInterval(() => {
       const now = performance.now();
