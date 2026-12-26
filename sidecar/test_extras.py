@@ -1,4 +1,4 @@
-"""Checks reminders, the lights, the hotkeys and the screen rule. No real bridge and no sound."""
+"""Checks reminders, the lights, the hotkeys and the screen rule. No real lamp and no sound."""
 
 import json
 import sys
@@ -9,9 +9,8 @@ from pathlib import Path
 
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
-import httpx
 
-import hue
+import lamps
 from agent_policy import Context, judge
 from hotkeys import Hotkeys, parse
 from reminders import Reminders, spoken, when
@@ -53,87 +52,95 @@ class ReminderTest(unittest.TestCase):
         self.assertEqual(self.rang, [("bins", True)])
 
 
-class Bridge:
-    """Answers like a Hue Bridge."""
+class FakeLamp:
+    """Answers like a Hue lamp over Bluetooth."""
 
     def __init__(self):
-        self.pressed, self.sent, self.keys = False, [], {"old"}
-        state = lambda on: {"on": on, "bri": 127, "reachable": True}
-        self.lights = {"1": {"name": "Desk lamp", "state": state(True)}, "2": {"name": "Ceiling", "state": state(False)}}
+        self.now, self.is_connected, self.connects, self.trusts, self.there, self.lost = {2: b"\0", 3: b"\x7f", 4: b"\xc6\x01"}, False, 0, True, True, 0
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
-        path, body = request.url.path.removeprefix("/api").strip("/"), json.loads(request.content or b"null")
-        if not path:
-            if not self.pressed:
-                return self.error(101, "link button not pressed")
-            self.keys.add("new")
-            return httpx.Response(200, json=[{"success": {"username": "new"}}])
-        key, _, path = path.partition("/")
-        if key not in self.keys:
-            return self.error(1, "unauthorized user")
-        if request.method == "PUT":
-            self.sent.append((path, body))
-            return httpx.Response(200, json=[{"success": {}}])
-        return httpx.Response(200, json={
-            "lights": self.lights,
-            "groups": {"1": {"name": "Bedroom", "type": "Room", "lights": ["1", "2"]}, "9": {"name": "TV", "type": "Entertainment", "lights": ["1"]}},
-            "scenes": {"s1": {"name": "Relax", "group": "1"}},
-        }[path])
+    async def connect(self):
+        if not self.there:
+            raise OSError("not there")
+        self.is_connected, self.connects = True, self.connects + 1
 
-    @staticmethod
-    def error(kind, text):
-        return httpx.Response(200, json=[{"error": {"type": kind, "description": text}}])
+    async def disconnect(self):
+        self.is_connected = False
+
+    async def pair(self):
+        raise OSError("refused")
+
+    def _check(self):
+        if self.lost or not self.trusts:
+            self.lost = max(0, self.lost - 1)
+            raise OSError("lost")
+
+    async def read_gatt_char(self, what):
+        self._check()
+        return self.now[int(what[9:13], 16)]
+
+    async def write_gatt_char(self, what, value, response):
+        self._check()
+        self.now[int(what[9:13], 16)] = value
 
 
-class LightTest(unittest.TestCase):
+class LampTest(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
-        self.file, self.bridge = Path(self.folder.name) / "hue.json", Bridge()
-        self.hue = hue.Hue(self.file, httpx.Client(transport=httpx.MockTransport(self.bridge)))
-        self.hue._find = lambda: "192.168.1.5"
+        self.lamp, self.searches, self.found = FakeLamp(), 0, {"AA:BB": "Hue ambiance lamp"}
+        self.file = Path(self.folder.name) / "lamps.json"
+
+        async def search():
+            self.searches += 1
+            return self.found
+        self.lamps = lamps.Lamps(self.file, search, lambda address, name: self.lamp)
 
     def tearDown(self):
         self.folder.cleanup()
 
-    def known(self):
-        self.file.write_text('{"address": "192.168.1.5", "key": "old"}')
-
-    def test_the_first_time_needs_the_button(self):
-        with self.assertRaisesRegex(hue.HueError, "round button"):
-            self.hue.use(on=True)
-        self.assertFalse(self.file.exists())
-        self.bridge.pressed = True
-        self.assertEqual(self.hue.use(on=True), "All lights: done.")
-        self.assertEqual(json.loads(self.file.read_text())["key"], "new")
-
-    def test_a_forgotten_key_starts_over(self):
-        self.known()
-        self.bridge.keys.clear()
-        with self.assertRaisesRegex(hue.HueError, "round button"):
-            self.hue.use(on=True)
+    def test_it_searches_once_and_stays_connected(self):
+        self.assertEqual(self.lamps.use(on=True), "Hue ambiance lamp: on now.")
+        self.assertEqual(self.lamps.use("bedroom", brightness=50), "Hue ambiance lamp: on, 50% now.")
+        self.assertEqual((self.searches, self.lamp.connects, self.lamp.now[3]), (1, 1, bytes([127])))
 
     def test_what_is_sent(self):
-        self.known()
-        for args, sent in (
-            (dict(name="my bedroom", on=False), ("groups/1/action", {"on": False})),
-            (dict(name="the desk light", brightness=50), ("lights/1/state", {"on": True, "bri": 127})),
-            (dict(name="desk lamp", brightness=0), ("lights/1/state", {"on": False})),
-            (dict(colour="Blue"), ("groups/0/action", {"on": True, "hue": 41634, "sat": 254})),
-            (dict(name="ceiling", colour="warm white", brightness=10), ("lights/2/state", {"on": True, "bri": 25, "ct": 400})),
-            (dict(name="bedroom", scene="relax"), ("groups/1/action", {"scene": "s1"})),
-        ):
-            self.assertIn("done", self.hue.use(**args))
-            self.assertEqual(self.bridge.sent[-1], sent)
+        for args, now in ((dict(brightness=100), (1, 254, 454)), (dict(change="dimmer"), (1, 190, 454)), (dict(change="cooler"), (1, 190, 384)),
+                          (dict(white="Daylight", brightness=1), (1, 3, 160)), (dict(change="cooler"), (1, 3, 153)), (dict(change="dimmer"), (1, 3, 153)),
+                          (dict(brightness=0), (0, 3, 153)), (dict(change="brighter"), (1, 66, 153)), (dict(change="warmer and brighter"), (1, 130, 223)), (dict(on=False), (0, 130, 223))):
+            self.lamps.use(**args)
+            self.assertEqual(tuple(int.from_bytes(self.lamp.now[i], "little") for i in (2, 3, 4)), now, args)
+        self.assertEqual(self.lamps.use(), "Hue ambiance lamp: off")
 
-    def test_listing_and_mistakes(self):
-        self.known()
-        text = self.hue.use()
-        self.assertIn("Room Bedroom: Desk lamp, Ceiling", text)
-        self.assertIn("Light Desk lamp: on, 50%", text)
-        for args, says in ((dict(name="garage", on=True), "Bedroom"), (dict(scene="party"), "Relax"), (dict(colour="beige-ish"), "hex")):
-            with self.assertRaisesRegex(hue.HueError, says):
-                self.hue.use(**args)
-        self.assertEqual(self.bridge.sent, [])
+    def test_a_lost_connection_is_made_again(self):
+        self.lamps.use(on=True)
+        self.lamp.lost = 1
+        self.assertIn("off", self.lamps.use(on=False))
+        self.assertEqual((self.lamp.connects, self.searches), (2, 1))
+
+    def test_what_goes_wrong_is_said(self):
+        self.lamp.trusts = False
+        with self.assertRaisesRegex(lamps.LampError, "doesn't accept this PC"):
+            self.lamps.use(on=True)
+        self.assertFalse(self.file.exists())
+        self.lamp.trusts = True
+        self.lamps.use(on=True)
+        self.lamp.there = self.lamp.is_connected = False
+        with self.assertRaisesRegex(lamps.LampError, "didn't answer"):
+            self.lamps.use(on=True)
+        with self.assertRaisesRegex(lamps.LampError, "only does white"):
+            self.lamps.use(white="red")
+        self.found = {}
+        with self.assertRaisesRegex(lamps.LampError, "No Hue lamp"):
+            self.lamps.use(search=True)
+
+    def test_it_wakes_only_when_a_light_is_mentioned(self):
+        self.lamps.wake("turn the lamp on")
+        self.assertIsNone(self.lamps._loop)  # nothing known yet, so nothing to do
+        self.file.write_text('{"AA:BB": "Hue lamp"}')
+        self.lamps.wake("what's the weather")
+        self.assertIsNone(self.lamps._loop)
+        self.lamps.wake("Lights off, please")
+        self.assertIn("off", self.lamps.use(on=False))
+        self.assertEqual((self.lamp.connects, self.searches), (1, 0))
 
 
 class RuleTest(unittest.TestCase):
@@ -164,7 +171,7 @@ class RuleTest(unittest.TestCase):
             ctx = Context(folders=[Path.home()], level=level)
             verdict = judge(ctx, "see_screen", {})
             self.assertIn(verdict.decision, (screen, "deny"))  # deny: a password manager is in front
-            self.assertEqual(judge(ctx, "lights", {"name": "Desk", "on": False}).target, "Desk, off")
+            self.assertEqual(judge(ctx, "lights", {"on": False}).target, "Lamp, off")
             self.assertEqual(judge(ctx, "remind", {"text": "tea"}).decision, "allow")
 
 

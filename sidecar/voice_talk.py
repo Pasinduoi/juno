@@ -4,7 +4,8 @@ It runs here and not in the window, so it carries on while the agent has other a
 Every conversation is one agent task, and shows up in the Agent tab like any other.
 
 With free flow on, the mic also stays open while Juno works or talks ("guard"), so you can
-talk over it. With free flow off, the mic is only ever open on your turn.
+talk over it. With free flow off, the mic is open on your turn, and while Juno talks only to
+hear "Juno, stop".
 
 With the wake word on, voice.py waits for "Juno" while no conversation is going on. It reports
 "waking" as soon as it hears the name and "woken" with the rest of the sentence.
@@ -145,9 +146,10 @@ class Talk:
         """The switch was used in the middle of a conversation."""
         with self._lock:
             if self.phase in ("working", "speaking"):
+                self._order({"do": "guard_off"}, start=False)
                 self._guard()
-                if not self._flow():
-                    self._order({"do": "guard_off"}, start=False)
+                if self._reading:
+                    self._guard_stop()
 
     def announce(self, text: str) -> None:
         """Says something that isn't part of a conversation, once nobody is talking."""
@@ -298,6 +300,8 @@ class Talk:
                 if ended or not self._live:
                     self._say_end()
             elif self._live and not self._question:
+                if not self._flow():
+                    self._order({"do": "guard_off"}, start=False)
                 self._show("working")
             elif self._question:
                 self._listen()
@@ -320,6 +324,11 @@ class Talk:
         """Free flow only: keeps an ear open. Never while it asks for a yes, which it could hear from itself."""
         if self._flow() and not self._question:
             self._order({"do": "guard", "pause": PAUSE})
+
+    def _guard_stop(self) -> None:
+        """Without free flow: while it talks, only "Juno, stop" is listened for."""
+        if not self._flow() and not self._question:
+            self._order({"do": "guard", "stop_only": True})
 
     def _say_to_agent(self, text: str, over: str = "") -> None:
         self.heard, self.note, self._quiet = text, "", 0
@@ -402,6 +411,8 @@ class Talk:
             self._next += words
             self._next_ended = False
             return
+        if not self._reading:
+            self._guard_stop()  # first, so that it can tell its own voice from yours
         self._reading = "open"
         self._order({"do": "say", "text": words})
 

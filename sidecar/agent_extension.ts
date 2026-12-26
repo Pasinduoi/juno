@@ -103,15 +103,16 @@ export default function (pi: ExtensionAPI) {
       at: Type.Optional(Type.String({ description: "Or a time: HH:MM, or YYYY-MM-DD HH:MM" })),
       remove: Type.Optional(Type.String({ description: "Id of a reminder to remove" })),
     }));
-  tool("lights", "See or change the Philips Hue lights at home. With only a name or nothing, lists rooms and lights.",
+  tool("lights", "See or change the user's Philips Hue lamp, over Bluetooth. Juno already knows the lamp, so one call is enough. With nothing, says how it is now.",
     Type.Object({
-      name: Type.Optional(Type.String({ description: "Room or light; leave out for all" })),
       on: Type.Optional(Type.Boolean()),
       brightness: Type.Optional(Type.Number({ description: "0 to 100" })),
-      colour: Type.Optional(Type.String({ description: "A colour, 'warm white', 'daylight' or a hex code" })),
-      scene: Type.Optional(Type.String({ description: "Name of a Hue scene" })),
+      change: Type.Optional(Type.String({ description: "brighter, dimmer, warmer or cooler; or two, such as: warmer, brighter" })),
+      white: Type.Optional(Type.String({ description: "candle, warm, soft white, neutral, cool or daylight. It has no colours" })),
+      name: Type.Optional(Type.String({ description: "Only when there are several lamps" })),
+      search: Type.Optional(Type.Boolean({ description: "Look for a new lamp; only when the user asks for that" })),
     }));
-  tool("memory", "Remember or forget something, only when the user asks for that. Or open a memory file from your list.",
+  tool("memory", "Remember or forget something, when the user asks for that or teaches you something for later, such as 'when I say X, do Y'. Or open a memory file from your list.",
     Type.Object({
       do: Type.String({ description: "remember, forget or open" }),
       text: Type.Optional(Type.String({ description: "remember: the fact in the user's own words, or a skill's steps. forget: what to forget" })),

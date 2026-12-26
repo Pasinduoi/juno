@@ -9,7 +9,8 @@ As a program, which is how Juno runs it (one JSON object per line, UTF-8):
          {"do":"set","voice":"F4","speed":1.05,"wake":false} from the next answer on; with
          "wake" it listens for "Juno" whenever it has nothing else to do
          {"do":"guard"} listens while it reads aloud, so you can talk over it; "start",
-         "cancel" and {"do":"guard_off"} end that
+         "cancel" and {"do":"guard_off"} end that; with "stop_only":true it carries on through
+         everything except "Juno, stop", which comes back as "said"
     out: {"event":"ready"|"listening"|"transcribing"|"nothing_heard"|"speaking"|"idle"}
          {"event":"level","value":0.4} {"event":"text","text":"..."} {"event":"error","message":"..."}
          {"event":"mood","value":"calm"|"bright"|"curious"|"laugh"|"sigh"} of what it is saying
@@ -57,6 +58,7 @@ SPEED = 1.05
 LONGEST_PIECE = 260    # characters prepared at once
 QUIET_BEFORE, QUIET_AFTER = .04, .22   # seconds of silence kept around a sentence
 AHEAD = .2             # seconds of sound handed to the speakers early, so none is ever missing
+EARLY = .3             # seconds of its own voice the echo remover gets early, so a busy PC can't put them out of step
 LEARN = 2.5            # seconds of its own voice it needs to hear before you can talk over it
 HOLD_LAG = .35         # seconds until its own voice is really gone after it pauses
 UNSURE = -.25         # how sure it has to be of a few words
@@ -66,6 +68,11 @@ SHORT_WORDS = {"stop", "wait", "no", "yes", "yeah", "yep", "nope", "okay", "ok",
                "holdon", "hangon", "waitwait", "stopstop", "nono", "junostop", "okaystop", "thatsenough", "nevermind", "thanks", "thankyou"}
 # Its name, as it gets written down, at the start of what you say.
 NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo|um|uh|so|right|morning|good morning|good evening)\W+)*(?:juno|juna|juneau|junot|juno's)\b\W*", re.I)
+# What makes it quiet while it talks. Always with its name, so that other talk in the room doesn't.
+_NAMED, _QUIET = r"(?:juno|juna|juneau|junot|juno's|you know)", r"(?:stop\w*|quiet|be quiet|shut up|shush|enough|that's enough|pause)"
+STOP = re.compile(rf"\b{_NAMED}\W+(?:(?:please|ok|okay|just|can you)\W+)*{_QUIET}\b|\b{_QUIET}\W+(?:(?:it|talking|now|please)\W+)*{_NAMED}\b", re.I)
+# Over its own voice a short "stop" gets blurred: "Junos", "Juno stuff". Its name and next to nothing else will do.
+CALLED = re.compile(r"\W*(?:(?:hey|ok|okay|oi|stop|no)\W+)*jun(?:o|e|a|y)?\w{0,4}(?:\W+\w+)?\W*", re.I)
 SOUNDS = r"<(?:laugh|sigh|breath)>"
 CUDA_FILES = [Path.home() / ".unsloth/studio/unsloth_studio/Lib/site-packages/torch/lib"]
 
@@ -330,6 +337,7 @@ class _Echo:
     def clean(self, mic: np.ndarray) -> np.ndarray:
         """The mic without Juno."""
         self.loud = 0.0                    # how loud Juno was in it
+        self.rest: list = []               # the same with traces of Juno left, but nothing of you missing
         return np.concatenate([self._hop(mic[at:at + self.HOP]) for at in range(0, len(mic), self.HOP)]).astype(np.float32)
 
     def _next(self) -> np.ndarray:
@@ -337,7 +345,7 @@ class _Echo:
         hop = self.HOP
         with self._lock:
             ahead = len(self._track) - self._past
-            self._dry = self._dry + 1 if ahead < hop or (self._dry and ahead < .1 * RATE and self._dry < 8) else 0
+            self._dry = self._dry + 1 if ahead < hop or (self._dry and ahead < (.1 + EARLY) * RATE and self._dry < 8) else 0
             if self._dry:                  # nothing is being played, or it only just began
                 if ahead < hop:
                     self._dry = 1
@@ -419,6 +427,7 @@ class _Echo:
                     for _ in range(self.AGAIN):
                         for was, sent in lesson:
                             self._learn(was, was - np.fft.irfft((self._room * sent).sum(axis=0))[hop:], sent, np.abs(sent) ** 2)
+        self.rest.append(rest)
         sound = np.fft.rfft(np.concatenate([self._before, rest]) * self._window)
         self._before = rest
         echo = np.abs((self._room * self._sent).sum(axis=0)) ** 2
@@ -534,7 +543,8 @@ class _Take:
 
 class _Guard:
     """The mic while Juno works or talks, so you can talk over it."""
-    def __init__(self):
+    def __init__(self, stop_only: bool = False):
+        self.stop_only = stop_only         # only "Juno, stop" counts
         self.end = threading.Event()
         self.open = threading.Event()      # the mic has begun
         self.hearing = False               # you are talking, or it seems so
@@ -985,12 +995,12 @@ class Voice:
             print(f"voice: no chime: {type(e).__name__}", file=sys.stderr)
 
     # ---- being talked over ----
-    def guard(self, source: Iterable[np.ndarray] | None = None) -> None:
-        """Keep an ear open while working or reading aloud, until you say something."""
+    def guard(self, source: Iterable[np.ndarray] | None = None, stop_only: bool = False) -> None:
+        """Keep an ear open while working or reading aloud, until you say something, or only for "Juno, stop"."""
         with self._lock:
             if self._closed or self._guard or self._take:
                 return
-            guard = self._guard = _Guard()
+            guard = self._guard = _Guard(stop_only)
             guard.thread = threading.Thread(target=self._watch, args=(guard, source), daemon=True)
             guard.thread.start()
 
@@ -1014,6 +1024,8 @@ class Voice:
             self._echo.forget()
             blocks = self._mic_blocks() if source is None else iter(source)
             try:
+                if guard.stop_only:
+                    return self._hear_stop(guard, blocks)
                 need = .24                 # seconds of speech that count as you talking
                 while not guard.end.is_set():
                     caught = self._catch(guard, blocks, need)
@@ -1054,6 +1066,62 @@ class Voice:
             with self._lock:
                 if self._guard is guard:
                     self._guard, self._held = None, False
+
+    def _hear_stop(self, guard, blocks) -> None:
+        """Goes on reading whatever it hears, until that is "Juno, stop"."""
+        audio, whole, total, checked = [], [], 0, 0
+        began = spoke_at = looked = 0      # `audio` tells when you talk, `whole` tells what you say
+        own = 0.0
+        for block in blocks:
+            if guard.end.is_set():
+                return
+            if not guard.open.is_set():
+                self._echo.forget()
+                guard.open.set()
+            clean = self._echo.clean(np.asarray(block, dtype=np.float32))
+            rest = np.concatenate(self._echo.rest).astype(np.float32)
+            if self._saying and not self._echo.ready:
+                clean = np.zeros_like(clean)
+            audio.append(clean)
+            whole.append(rest)
+            own = max(self._echo.loud, own * .9)
+            total += len(clean)
+            if len(audio) * len(clean) > 2.5 * RATE:
+                audio.pop(0)
+                whole.pop(0)
+            if total - checked < RATE // 8:
+                continue
+            checked = total
+            recent = np.concatenate(audio[-(3 * RATE // (2 * len(clean))):])
+            recent = recent[len(recent) % WINDOW:]
+            if float(np.abs(recent[-RATE // 2:]).max()) >= .003:
+                last = self._vad(recent).ravel()[-14:] >= .35
+                piece = recent[-14 * WINDOW:].reshape(-1, WINDOW)[-len(last):][last]
+                if last.sum() * WINDOW >= .12 * RATE and math.sqrt(float((piece ** 2).mean())) >= max(.002, .04 * own):
+                    spoke_at = total
+                    began = began or total
+            if not began:
+                continue
+            # Looks when you pause, and now and then while you go on.
+            over = total - spoke_at > .15 * RATE
+            if over or total - max(began, looked) >= .5 * RATE:
+                looked = total
+                since = -(int(total - began + .7 * RATE) // len(clean))      # only this talking, not what came before
+                named = re.search(r"\bjun", self._said, re.I)                 # then it could be its own voice
+                for heard in (whole, audio):       # either may be the clearer one
+                    text = self._transcribe(np.concatenate(heard[since:]), quick=True)
+                    meant = STOP.search(text) or (over and not named and CALLED.fullmatch(text))
+                    if meant:
+                        break
+                if meant and not STOP.search(self._said):
+                    self._tell_guard(guard, "said", {"text": "Juno, stop", "over": self._saying})
+                    with self._lock:
+                        if self._guard is guard:
+                            self.hush()
+                            self._guard = None
+                    return
+                if over:
+                    began = looked = 0
 
     def _tell_guard(self, guard, name, value=None):
         with self._lock:
@@ -1189,11 +1257,12 @@ class Voice:
                     self._emit("mood", mood)
                 step = rate // 20          # short pieces, so hush() acts at once
                 own = _for_ears(audio, rate)
-                i = 0
+                i, told, knows = 0, 0, None          # told: how much of this the guard `knows` has been given
                 while i < len(audio):
                     if self._held and current():
                         out.abort()        # quiet at once
                         self._echo.forget()
+                        knows = None
                         while self._held and current():
                             time.sleep(.02)
                         self._wait_for_mic()
@@ -1205,7 +1274,13 @@ class Voice:
                     part = audio[i:i + step]
                     guard = self._guard
                     if guard and guard.open.is_set():    # so that it can tell its own voice from yours
-                        self._echo.played(own[i * RATE // rate:(i + step) * RATE // rate])
+                        if knows is not guard:
+                            knows, told = guard, i * RATE // rate
+                        upto = (i + step) * RATE // rate + int(EARLY * RATE)
+                        self._echo.played(own[told:upto])
+                        told = max(told, min(upto, len(own)))
+                    else:
+                        knows = None
                     if time.monotonic() - shown >= LEVEL_EVERY and not self._held:
                         shown = time.monotonic()
                         self._emit("level", _loudness(part, 42, 32))
@@ -1304,7 +1379,7 @@ def serve(args) -> None:
             voice.wake(order.get("wake") is True)
         elif do == "guard":
             voice.guard_pause = number(order, "pause", PAUSE)
-            voice.guard()
+            voice.guard(stop_only=order.get("stop_only") is True)
         elif do == "guard_off":
             voice.unguard()
         elif do == "stop":

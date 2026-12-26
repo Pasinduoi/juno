@@ -26,7 +26,7 @@ const TITLES: Record<Talk["phase"], string> = {
 const HINTS: Record<Talk["phase"], string> = {
   off: "Ask something, or tell Juno what to do on your PC. It answers out loud, then listens again.",
   starting: "", listening: "Pause when you're done, or press the mic.", writing: "",
-  working: "Press the mic to add something.", speaking: "Press the mic to interrupt.",
+  working: "Press the mic to add something.", speaking: "Say “Juno, stop”, or press the mic.",
 };
 
 const FLOW_HINTS: Partial<typeof HINTS> = {

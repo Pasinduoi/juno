@@ -236,6 +236,20 @@ check("it waits for a mic that opens slowly", names().count("hearing") <= 1 and 
 you = clip("Mhm.", "M1")
 reset(); voice.guard(Room.mic(you, 4, 40)); voice.say(STORY); wait("idle", 30); voice.unguard()
 check("a short 'mhm' doesn't stop it", "said" not in names(), str(names()))
+stops = []
+for who, words, loud in (("M1", "Juno, stop.", 1), ("F2", "Juno, stop!", .7), ("M3", "Okay Juno, stop talking.", .7), ("F5", "Stop, Juno.", 1)):
+    for _ in range(8):                     # these voices often blur it, so take one that is clear in silence
+        said = clip(words, who)
+        if v.STOP.search(voice._transcribe(np.concatenate([hiss(.5), said, hiss(.5)]).astype(np.float32), quick=True)):
+            break
+    reset(); voice.guard(Room.mic(said * loud, 5, 40), stop_only=True); t = time.monotonic(); voice.say(STORY); wait("idle", 30); voice.unguard()
+    stops.append(next((round(x[2] - t - 5, 1) for x in seen if x[0] == "said"), None))
+check("'Juno, stop' stops it", sum(s is not None and 0 < s < 3 for s in stops) >= 3, f"seconds after you began: {stops}")
+reset(); voice.guard(Room.mic(np.concatenate([clip("We should stop at the shop before we go home.", "M1"), hiss(1), clip("Did you hear that?", "F2")]), 4, 40), stop_only=True)
+voice.say(STORY); wait("idle", 30); voice.unguard()
+check("other talk doesn't even pause it", names() == ["speaking", "idle"], str(names()))
+reset(); voice.guard(Room.mic(none, 0, 40), stop_only=True); voice.say(STORY + " If you say Juno, stop, then I stop. That is all there is to it."); wait("idle", 30); voice.unguard()
+check("its own voice can't stop it", names() == ["speaking", "idle"], str(names()))
 v._Silence = quiet_speakers
 
 def heard(words):

@@ -41,7 +41,7 @@ class Conversation(unittest.TestCase):
     def setUp(self):
         self.orders, self.agent = [], Agent()
         self.flow = False
-        self.talk = Talk(lambda o, start=True: self.orders.append(o.get("text") or o["do"]), self.agent, lambda e: None, lambda: self.flow)
+        self.talk = Talk(lambda o, start=True: self.orders.append(o.get("text") or ("stop only" if o.get("stop_only") else o["do"])), self.agent, lambda e: None, lambda: self.flow)
 
     def voice(self, *events):
         for e in events:
@@ -95,12 +95,32 @@ class Conversation(unittest.TestCase):
     def talk_over(self, text, over=""):
         self.voice("hearing", "transcribing", {"event": "said", "text": text, "over": over})
 
-    def test_without_free_flow_the_mic_is_closed_while_it_works_or_talks(self):
+    def test_without_free_flow_only_juno_stop_is_heard_while_it_talks(self):
         self.ask()
+        self.assertNotIn("stop only", self.orders)      # working: the mic is closed
         self.agent_says(("text", "Well, "), ("ask", "a1\nShall I?"), ("answered",), ("text", "ok"), ("text_end",))
         self.voice("speaking", "idle")
         self.agent_says(("done",))
-        self.assertFalse({"guard", "guard_off"} & set(self.orders))
+        self.voice("speaking", "idle")
+        self.assertNotIn("guard", self.orders)
+        self.hear("tell me a story")
+        self.agent_says(("text", "Once upon a time."), ("text_end",))
+        self.assertEqual(self.orders[-3:], ["stop only", "Once upon a time.", "say_end"])
+        self.voice("speaking", "idle")
+        self.assertEqual((self.orders[-1], self.talk.phase), ("guard_off", "working"))
+        self.agent_says(("text", "There was a very long tale."))
+        self.voice("speaking", {"event": "said", "text": "Juno, stop", "over": "There was"})
+        self.assertEqual((self.agent.got[-1], self.orders[-2:]), ("STOP", ["hush", "say_end"]))
+        self.voice("idle")
+        self.agent_says(("text", " And more."), ("done",))
+        self.assertNotIn(" And more.", self.orders)
+        self.assertEqual(self.orders[-1], "start")      # your turn
+
+    def test_juno_stop_after_the_agent_is_done(self):
+        self.ask()
+        self.agent_says(("text", "A long answer."), ("text_end",), ("done",))
+        self.voice("speaking", {"event": "said", "text": "Juno, stop", "over": "A long"}, "idle")
+        self.assertEqual((self.agent.got, self.orders[-1]), (["open notepad"], "start"))
 
     def test_talking_over_it(self):
         self.flow = True
@@ -221,7 +241,7 @@ class Conversation(unittest.TestCase):
         self.voice("speaking")
         self.assertEqual(self.talk.phase, "speaking")
         self.agent_says(("done",))
-        self.assertEqual(self.orders, ["start", "It's ", "open.", "say_end"])
+        self.assertEqual(self.orders, ["start", "stop only", "It's ", "open.", "say_end"])
         self.voice("idle")
         self.assertEqual((self.orders[-1], self.talk.phase), ("start", "starting"))
         self.hear("now close it")

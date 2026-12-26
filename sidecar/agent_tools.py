@@ -23,7 +23,7 @@ import httpx
 
 from agent_desktop import APP_TOOLS, NOTE, DesktopError, screen_picture
 from agent_policy import Context, is_private, resolve
-from hue import Hue, HueError
+from lamps import LAMPS, LampError
 from search import search_web
 
 _MAX_PAGE_BYTES = 3_000_000
@@ -301,7 +301,8 @@ def run_tool(ctx: Context, tool: str, args: dict) -> str | dict:
         return ctx.reminders.add(args["text"], args.get("minutes"), args.get("at") or "")
     if tool == "lights":
         try:
-            return Hue().use(str(args.get("name") or ""), args.get("on"), args.get("brightness"), str(args.get("colour") or ""), str(args.get("scene") or ""))
-        except HueError as exc:
+            return LAMPS.use(str(args.get("name") or ""), args.get("on"), args.get("brightness"), str(args.get("white") or ""),
+                             str(args.get("change") or ""), args.get("search") is True)
+        except LampError as exc:
             raise ToolError(str(exc)) from exc
     raise ToolError(f"Unknown tool {tool}")

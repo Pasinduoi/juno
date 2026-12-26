@@ -82,6 +82,8 @@ def build() -> Path:
         # ddgs finds its search engines at runtime, so PyInstaller can't see them.
         "--collect-all",
         "ddgs",
+        # bleak (Bluetooth) picks its Windows part at runtime.
+        *(["--collect-all", "winrt", "--collect-submodules", "bleak"] if os.name == "nt" else []),
         *(["--collect-submodules", "comtypes.gen"] if os.name == "nt" else []),
         # uvicorn imports its protocol/loop backends lazily.
         "--collect-submodules",

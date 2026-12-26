@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 
 interface MemoryFile { id: string; kind: "topics" | "skills"; about: string; words: string[]; text: string }
-interface Saved { always: string[]; files: MemoryFile[]; folder: string; limits: { topics: number; skills: number; always: number } }
+interface Saved { always: string[]; habits: string[]; files: MemoryFile[]; folder: string; limits: { topics: number; skills: number; always: number } }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : "Couldn't save. Try again.");
 const FIELD = "w-full border border-ink bg-sheet px-3 py-2 text-[14px]";
@@ -40,10 +40,39 @@ function Entry({ file, longest, onSaved }: { file: MemoryFile; longest: number; 
   );
 }
 
+/** A few plain lines, edited together. */
+function Lines({ id, title, about, empty, lines, onSaved }: { id: "always" | "habits"; title: string; about?: string; empty: string; lines: string[]; onSaved: (now: Saved) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const save = async () => {
+    setError("");
+    try { onSaved(await api<Saved>("/agent/memory", "PUT", { id, facts: (text ?? "").split("\n") })); setText(null); } catch (e) { setError(message(e)); }
+  };
+  return (
+    <>
+      <h4 className="mb-2 mt-8 text-[14px] font-bold">{title}</h4>
+      {about && <p className="-mt-1 mb-2 text-[14px] text-ink-2">{about}</p>}
+      {text === null ? (
+        <div className="flex items-start gap-3">
+          {lines.length
+            ? <ul className="min-w-0 flex-1 list-disc pl-5 text-[14px] select-text">{lines.map((f) => <li key={f}>{f}</li>)}</ul>
+            : <p className="flex-1 text-[14px] text-ink-2">{empty}</p>}
+          <button type="button" className="btn btn-line shrink-0" aria-label={`Edit: ${title}`} onClick={() => setText(lines.join("\n"))}>Edit</button>
+        </div>
+      ) : (
+        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void save(); }}>
+          <textarea aria-label={`${title}, one on each line`} className={`${FIELD} min-h-28 leading-relaxed`} value={text} onChange={(e) => setText(e.target.value)} placeholder="One on each line" />
+          <div className="flex gap-2"><button type="submit" className="btn">Save</button><button type="button" className="btn btn-line" onClick={() => setText(null)}>Cancel</button></div>
+        </form>
+      )}
+      {error && <p role="alert" className="mt-2 text-[14px] text-red-deep">{error}</p>}
+    </>
+  );
+}
+
 /** Everything Juno remembers. `rev` changes when Juno itself saves something. */
 export function MemorySettings({ saving, rev, onChanged }: { saving: boolean; rev: string; onChanged: () => void }) {
   const [saved, setSaved] = useState<Saved | null>(null);
-  const [facts, setFacts] = useState<string | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -51,10 +80,6 @@ export function MemorySettings({ saving, rev, onChanged }: { saving: boolean; re
   }, [rev]);
 
   const update = (now: Saved) => { setSaved(now); onChanged(); };
-  const saveFacts = async () => {
-    setError("");
-    try { update(await api<Saved>("/agent/memory", "PUT", { id: "always", facts: (facts ?? "").split("\n") })); setFacts(null); } catch (e) { setError(message(e)); }
-  };
   const switchSaving = async (on: boolean) => {
     setError("");
     try { await api("/agent/memory/saving", "PUT", { saving: on }); onChanged(); } catch (e) { setError(message(e)); }
@@ -78,20 +103,8 @@ export function MemorySettings({ saving, rev, onChanged }: { saving: boolean; re
       </label>
       {error && <p role="alert" className="mt-3 text-[14px] text-red-deep">{error}</p>}
 
-      <h4 className="mb-2 mt-8 text-[14px] font-bold">Always known</h4>
-      {facts === null ? (
-        <div className="flex items-start gap-3">
-          {saved.always.length
-            ? <ul className="min-w-0 flex-1 list-disc pl-5 text-[14px] select-text">{saved.always.map((f) => <li key={f}>{f}</li>)}</ul>
-            : <p className="flex-1 text-[14px] text-ink-2">Nothing yet. Good for your name, or how you like answers.</p>}
-          <button type="button" className="btn btn-line shrink-0" aria-label="Edit what is always known" onClick={() => setFacts(saved.always.join("\n"))}>Edit</button>
-        </div>
-      ) : (
-        <form className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); void saveFacts(); }}>
-          <textarea aria-label="Always known, one fact on each line" className={`${FIELD} min-h-28 leading-relaxed`} value={facts} onChange={(e) => setFacts(e.target.value)} placeholder="One fact on each line" />
-          <div className="flex gap-2"><button type="submit" className="btn">Save</button><button type="button" className="btn btn-line" onClick={() => setFacts(null)}>Cancel</button></div>
-        </form>
-      )}
+      <Lines id="always" title="Always known" empty="Nothing yet. Good for your name, or how you like answers." lines={saved.always} onSaved={update} />
+      <Lines id="habits" title="Your habits" about="What Juno teases you about in the Voice tab. It only notes what your own words show." empty="Nothing yet. Add some yourself, if you dare." lines={saved.habits} onSaved={update} />
       {list("topics", "Topics", "Nothing yet. Say “remember that…” to the agent or in the Voice tab.")}
       {list("skills", "Skills", "Nothing yet. After a task that worked, say “remember how to do this”.")}
       <p className="mt-8 border-t border-rule pt-4 text-[13px] text-ink-2 select-text">These are text files on this PC, in <span className="break-all font-mono text-[12px]">{saved.folder}</span>. Changes count from the next task or conversation.</p>

@@ -255,7 +255,7 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
     if tool == "memory":  # agent.py checks what may be saved; it can't reach any other file
         return Verdict("allow", "", " ".join(str(args.get(k)) for k in ("do", "name", "text") if args.get(k))[:300])
     if tool == "lights":
-        parts = (args.get("name") or "All lights", {True: "on", False: "off"}.get(args.get("on")), args.get("scene"), args.get("colour"),
+        parts = (args.get("name") or "Lamp", {True: "on", False: "off"}.get(args.get("on")), args.get("white"), args.get("change"),
                  f"{args['brightness']}%" if args.get("brightness") is not None else None)
         return Verdict("allow", "", ", ".join(str(p) for p in parts if p))
 

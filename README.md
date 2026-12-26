@@ -33,7 +33,7 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 
 ## Memory
 
-The agent remembers what you tell it to ("remember that I take oat milk"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. See, edit and delete everything in **Settings, Memory**, where you can also stop it saving.
+The agent remembers what you tell it to ("remember that I take oat milk", "when I say movie time, open Netflix"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. In the Voice tab it also teases you about small habits that your own words showed, such as putting things off (never health, looks, money or relationships). See, edit and delete everything in **Settings, Memory**, where you can also stop it saving.
 
 - It is all plain text on your PC, in `~/.juno/memory`: `cues.md` is a short list that the agent always gets, and `topics/` and `skills/` hold one small file for each line in it.
 - `sidecar/memory.py` picks the files by the words in your message, without the model: two at most, and only a few lines in a spoken conversation, because every 100 tokens take the engine about a quarter of a second to read. The list sits in the fixed part of the instructions, which the engine reads once.
@@ -43,13 +43,13 @@ The agent remembers what you tell it to ("remember that I take oat milk"), and l
 
 ## Voice
 
-**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Press the mic to interrupt, say "goodbye" or press End to stop. The mic also goes off after a minute without a word.
+**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Say "Juno, stop" or press the mic to interrupt, say "goodbye" or press End to stop. The mic also goes off after a minute without a word.
 
 - **Hotkeys** work from any app while Juno is open: Ctrl+Alt+J talks, Ctrl+Alt+K stops everything. Change them in Settings, Voice.
 - **The wake word** (the switch "Say “Juno” to start" in Settings, Voice, off at first): say "Juno, what's the weather?" from any app. The mic is then always on while Juno is open. The sound is checked on this PC, and everything that doesn't start with the name is dropped.
-- **Free flow** (the switch in the Voice tab) keeps the mic open while Juno works and talks, so you can talk over it. It takes its own voice out of what the mic hears; headphones make that surest. With both switches off, the mic is only open on your turn.
+- **Free flow** (the switch in the Voice tab) keeps the mic open while Juno works and talks, so you can talk over it. It takes its own voice out of what the mic hears; headphones make that surest. With both switches off, the mic is open on your turn, and while Juno talks only to hear "Juno, stop"; anything else is dropped.
 - **A small Juno** stays on top of other windows while you talk outside the Voice tab, so you always see that the mic is on.
-- **Things to ask:** "look at my screen", "remind me in 20 minutes", or the lights at home if you have a Philips Hue Bridge (the first time, press its round button).
+- **Things to ask:** "look at my screen", "remind me in 20 minutes", or "dim the lamp" if you have a Philips Hue lamp with Bluetooth near the PC (no Bridge needed; the first time, close the Hue app and turn the lamp off and on at the wall).
 - Juno says so when a task of over a minute ends, or needs your OK.
 
 - It has the agent's permission level. Because words can be misheard, Juno reads back every message before it sends it, and every command that deletes for good, and only a clear spoken yes lets that step run (`spoken_question` in `sidecar/agent_policy.py`). It recognises them by name, so it's a safety net, not a guarantee. Anything else that needs your OK is answered on the screen.

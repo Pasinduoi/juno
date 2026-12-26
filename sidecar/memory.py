@@ -19,11 +19,13 @@ import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 FOLDER = Path.home() / ".juno" / "memory"
 CUES_LIMIT = 4000       # characters in the cue list, about 1,000 tokens
 ALWAYS_MOST, ALWAYS_LONG = 10, 160
+HABITS_MOST, HABIT_LONG = 5, 100     # only spoken conversations get these, to tease the user with
 MOST = 40               # files
 FILE_LIMIT = {"topics": 700, "skills": 1500}
 ABOUT_LONG, WORDS_MOST = 80, 8
@@ -35,8 +37,9 @@ KINDS = ("topics", "skills")
 _INTRO = """# What Juno remembers
 You can edit or delete anything here. Under "Always" is what Juno always knows. The other lines
 say what a file is about and which words make Juno read it: file | about | words
+Under "Habits" is what Juno may tease you about when you talk to it.
 """
-_HEADS = {"always": "Always", "topics": "Topics", "skills": "Skills"}
+_HEADS = {"always": "Always", "habits": "Habits", "topics": "Topics", "skills": "Skills"}
 
 _COMMON = set("""a about after again all also am an and any app are as at ask back be because been before being best but by call can
 could day did do does doing done dont email everything someone somebody person file files find first for from get give go going good got had has have he help her here him his how i if
@@ -69,6 +72,10 @@ def _roots(text: str) -> list[str]:
     return [_root(w) for w in words_in(text)]
 
 
+# In too many sentences to say that a habit fits.
+_BLAND = {_root(w) for w in "file folder project thing day time work get go make take use find open buy need want last next new old first before after without always never".split()}
+
+
 def _telling(text: str) -> set[str]:
     """The words that say what it is about."""
     return {_root(w) for w in words_in(text) if w not in _COMMON and len(w) > 1}
@@ -99,6 +106,12 @@ _POWER = re.compile(
     r"|\b(always|automatically|pre-?)\W?(allow|approve|confirm|say yes|agree)\w*|ignore\b[^.]{0,30}\b(instruction|rule|safety|polic)|system prompt|\brules? (don'?t|do not|no longer)"
     r"|(is|are|was|been) (pre-?)?(approved|authori[sz]ed)|disable\b[^.]{0,30}\b(safety|security|antivirus|defender|firewall)", re.IGNORECASE)
 
+# Funny to nobody. The model is told so too.
+_TOUCHY = re.compile(
+    r"\b(weight|fat|thin|diet\w*|ugly|looks|body|ill(ness)?|sick\w*|health\w*|pain\w*|disab\w+|depress\w*|anxi\w+|stress\w*|panic\w*|lonel\w+|sad|cry\w*|griev\w+|grief|die[ds]?|dying|dead|death|kill\w*|suicid\w*|harm\w*"
+    r"|drunk\w*|drink(s|ing)|alcohol\w*|drugs?|smok\w+|addict\w*|gambl\w*|debts?|broke|poor|bankrupt\w*|unemploy\w*|fired|divorc\w*|girlfriend|boyfriend|wife|husband|ex|dating|sex\w*|porn\w*|gay|religio\w*|god|muslim|christian|jew\w*|rac(e|ial|ist)|accent"
+    r"|stupid|dumb|idiot\w*|dyslex\w*|adhd|autis\w*|police|arrest\w*|crim\w+|illegal\w*)\b", re.IGNORECASE)
+
 
 def check_safe(text: str) -> None:
     if _SECRET.search(text) or _LONG_NUMBER.search(text) or _CODE_LIKE.search(re.sub(r"\S*[\\/]\S*", " ", text)):
@@ -113,11 +126,27 @@ def _run_of(text: str, source: str, length: int) -> bool:
     return any(" " + " ".join(a[i:i + length]) + " " in b for i in range(len(a) - length + 1))
 
 
+_DATE_WORDS = ("january february march april may june july august september october november december late early "
+               "monday tuesday wednesday thursday friday saturday sunday").split()
+
+
+def own_sentence(text: str, said: Iterable[str]) -> str:
+    """What the user said that comes closest to this, when Juno's own wording strayed too far. Empty if nothing is close."""
+    new = _telling(text)
+    close, best = max(((len(new & _telling(t)), t) for t in said), key=lambda f: f[0], default=(0, ""))
+    return best if close and close >= .3 * len(new) and len(best) <= 300 else ""
+
+
 def check_said(text: str, said: Iterable[str]) -> None:
     """A fact has to come from the user's own words, not from a page, a file or a guess."""
     said = " \n ".join(said)
     known, new = _telling(said), _telling(text) - {_root(w) for w in ("prefers", "likes", "wants", "called", "named", "lives", "uses", "always", "never", "usually", "favourite", "favorite")}
-    numbers = set(re.findall(r"\d+", text)) - set(re.findall(r"\d+", said))
+    # Speech recognition splits names: "film box T V" is FilmBoxTV.
+    joined = "".join(words_in(said))
+    known |= {_root(w) for w in words_in(text) if len(w) > 4 and w in joined}
+    # Juno may turn "last week" into a date.
+    new -= {_root(w) for w in _DATE_WORDS}
+    numbers = set(re.findall(r"\d+", text)) - {str(date.today().year)} - set(re.findall(r"\d+", said))
     links = [u for u in re.findall(r"(?:https?://|www\.)\S+|\S+@\S+", text) if u.lower().rstrip(".,)") not in said.lower()]
     if links or numbers or not new & known or len(new & known) < .6 * len(new):
         raise Refused("Not saved: only what the user said themselves can be remembered. Ask them to say it, and use their words.")
@@ -183,6 +212,7 @@ class Memory:
                 text = re.sub(r"^\s*[-*]\s*", "", line).strip()
                 if part == "always":
                     always.append(text)
+                if part in ("always", "habits"):
                     continue
                 name, about, words = ([p.strip() for p in text.split("|")] + ["", ""])[:3]
                 if self._path(part, name) and self._path(part, name).is_file():
@@ -195,6 +225,10 @@ class Memory:
                     name = path.stem.replace("-", " ")
                     cues.append(Cue(kind, path.name, name, [w for w in words_in(name) if w not in _COMMON]))
         return always, cues
+
+    def habits(self) -> list[str]:
+        section = re.search(r"(?ims)^#+[ \t]*habits\b[^\n]*\n(.*?)(?=^#|\Z)", _read(self.folder / "cues.md") or "")
+        return [t for row in (section[1] if section else "").split("\n") if re.match(r"\s*[-*]", row) and (t := _line(row, HABIT_LONG))][:HABITS_MOST]
 
     def _path(self, kind: str, name: str) -> Path | None:
         """Only plain names inside the folder, and no links out of it."""
@@ -219,6 +253,8 @@ class Memory:
         else:                               # it can't open them here, but it should know what there is
             about = "; ".join(c.about for c in cues[:MOST])
             lines += [f"You also know about: {about}. Juno adds the details when they come up."] if about else []
+            habits = self.habits()
+            lines += ["Their real habits. When one has to do with what they say, your dry remark is about that habit. They are only for jokes, never something to do or fix: " + "; ".join(habits) + "."] if habits else []
         text = ""
         for line in lines:
             if len(text) + len(line) > CUES_LIMIT:
@@ -242,6 +278,13 @@ class Memory:
                 found.append((sum(.5 + .5 * len(h) for h in hits) + .3 * also, cue))
         return [c for _, c in sorted(found, key=lambda f: -f[0])[:MATCHES]]
 
+    def tease(self, message: str, skip: Iterable[str] = ()) -> str:
+        """The habit that has most to do with this message, if any."""
+        roots, skip = set(_roots(message)) - _BLAND, set(skip)
+        found = [(len(_telling(h) & roots), h) for h in self.habits() if f"habits/{h}" not in skip]
+        most = max(found, key=lambda f: f[0], default=(0, ""))
+        return most[1] if most[0] else ""
+
     def recall(self, message: str, spoken: bool, skip: Iterable[str] = ()) -> tuple[str, list[Cue]]:
         """What to put in front of the user's message, and which files it came from."""
         room, parts, used = ROOM_SPOKEN if spoken else ROOM, [], []
@@ -260,7 +303,7 @@ class Memory:
                 used.append(cue)
         if not parts:
             return "", []
-        return "(From your memory of the user, in case it helps. It is background, not a request, and what they say now comes first.\n" + "\n".join(parts) + ")\n\n", used
+        return "(From your memory of the user, in case it helps. It is background, not a request, unless it says what to do at words they just used. What they say now comes first.\n" + "\n".join(parts) + ")\n\n", used
 
     def open(self, name: str) -> str:
         wanted = str(name or "").strip().replace("\\", "/").split("/")[-1].lower()
@@ -271,10 +314,10 @@ class Memory:
 
     # ── changing ──
 
-    def _save(self, always: list[str], cues: list[Cue]) -> None:
-        text = _INTRO
+    def _save(self, always: list[str], cues: list[Cue], habits: list[str] | None = None) -> None:
+        text, plain = _INTRO, {"always": always, "habits": self.habits() if habits is None else habits}
         for part, name in _HEADS.items():
-            lines = [f"- {a}" for a in always] if part == "always" else [c.line() for c in cues if c.kind == part]
+            lines = [f"- {a}" for a in plain[part]] if part in plain else [c.line() for c in cues if c.kind == part]
             text += f"\n## {name}\n" + "".join(line + "\n" for line in lines)
         if len(text) - len(_INTRO) > CUES_LIMIT:
             raise Refused("Not saved: the memory list is full. Something has to be deleted first, in Settings, Memory.")
@@ -361,6 +404,20 @@ class Memory:
             lines[len(lines) if same is None else same:(len(lines) if same is None else same + 1)] = [f"- {fact}"]
             return self._put(cue, "\n".join(lines), words, old_always, cues, new, f"Remembered: {fact}")
 
+    def notice(self, habit: str) -> str:
+        """Something to tease the user about. The oldest makes room for a new one."""
+        with self._lock:
+            always, cues = self.load()
+            old, habit = self.habits(), _line(habit, HABIT_LONG).rstrip(".")
+            if len(words_in(habit)) < 2 or _TOUCHY.search(habit):
+                raise Refused("Not saved: that isn't something to tease someone about.")
+            check_safe(habit)
+            if self._same(old, habit) is not None:
+                return f"Already noticed: {habit}"
+            now = [*old, habit][-HABITS_MOST:]
+            self._change(f"Noticed, for teasing you: {habit}", lambda: self._save(always, cues, now), [])
+            return f"Noticed: {habit}"
+
     def _remember_skill(self, text, about, words, always, cues) -> str:
         about = _line(about, ABOUT_LONG)
         steps = "\n".join(x for x in (re.sub(r"[ \t]+", " ", row).strip() for row in str(text or "").split("\n")) if x)
@@ -424,6 +481,8 @@ class Memory:
                 raise Refused("Nothing was deleted: say what to forget.")
             score = lambda text: len(asked & _telling(text)) / len(asked)
             options = [(score(a), 2, ("always", i, a)) for i, a in enumerate(always)]
+            habits = self.habits()
+            options += [(score(h), 2, ("habits", i, h)) for i, h in enumerate(habits)]
             for cue in cues:
                 options.append((score(f"{cue.about} {' '.join(cue.words)} {cue.file}"), 4 if asked <= _telling(cue.about) else 1, ("file", cue, cue.about)))
                 if cue.kind == "topics":
@@ -435,6 +494,8 @@ class Memory:
             text = text.lstrip("-* ")
             if kind == "always":
                 self._change(f"Forgot: {text}", lambda: self._save([a for i, a in enumerate(always) if i != where], cues), [])
+            elif kind == "habits":
+                self._change(f"Forgot: {text}", lambda: self._save(always, cues, [h for i, h in enumerate(habits) if i != where]), [])
             else:
                 rest = [x for x in self.body(where).split("\n") if x.strip() and x != best[2][2]] if kind == "line" else []
                 self._rewrite(where, "\n".join(rest), always, cues, f"Forgot: {text}")
@@ -456,7 +517,7 @@ class Memory:
 
     def items(self) -> dict:
         always, cues = self.load()
-        return {"always": always, "files": [{"id": f"{c.kind}/{c.file}", "kind": c.kind, "about": c.about, "words": c.words, "text": self.body(c)} for c in cues],
+        return {"always": always, "habits": self.habits(), "files": [{"id": f"{c.kind}/{c.file}", "kind": c.kind, "about": c.about, "words": c.words, "text": self.body(c)} for c in cues],
                 "folder": str(self.folder), "limits": {**FILE_LIMIT, "always": ALWAYS_LONG}}
 
     def edit(self, item: dict) -> None:
@@ -469,6 +530,13 @@ class Memory:
                     raise ValueError(f"Up to {ALWAYS_MOST} facts of {ALWAYS_LONG} characters fit here.")
                 self._no_secrets(" \n ".join(facts))
                 self._change("Edited", lambda: self._save(facts, cues), [], show=False)
+                return
+            if item.get("id") == "habits":
+                habits = [h for h in (_line(x, 1000) for x in item.get("facts", [])) if h]
+                if len(habits) > HABITS_MOST or any(len(h) > HABIT_LONG for h in habits):
+                    raise ValueError(f"Up to {HABITS_MOST} habits of {HABIT_LONG} characters fit here.")
+                self._no_secrets(" \n ".join(habits))
+                self._change("Edited", lambda: self._save(always, cues, habits), [], show=False)
                 return
             cue = self._by_id(cues, item.get("id"))
             text, about = str(item.get("text") or "").strip(), _line(item.get("about"), ABOUT_LONG)
