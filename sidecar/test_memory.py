@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
@@ -164,18 +165,15 @@ class Store(Base):
             self.memory.undo(change)
         self.assertEqual(self.memory.open("coffee"), "my own words")
 
-    def test_settings(self):
-        self.coffee()
-        self.memory.edit({"id": "topics/coffee.md", "about": "Hot drinks", "words": ["Tea", "coffee"], "text": "- Oat milk"})
-        self.memory.edit({"id": "always", "facts": ["Speaks Welsh", " "]})
-        shown = self.memory.items()
-        self.assertEqual((shown["always"], shown["files"][0]["about"], shown["files"][0]["words"]), (["Speaks Welsh"], "Hot drinks", ["tea", "coffee"]))
-        for bad in ({"id": "topics/coffee.md", "about": "x", "text": "y" * 5000}, {"id": "topics/../../x.md", "about": "x", "text": "y"},
-                    {"id": "topics/coffee.md", "about": "x", "text": "my password is hunter2"}, {"id": "topics/coffee.md", "about": "x", "text": ""}):
-            with self.assertRaises(ValueError):
-                self.memory.edit(bad)
-        self.memory.delete("topics/coffee.md")
-        self.assertEqual(self.memory.items()["files"], [])
+    def test_opening_the_folder(self):
+        with mock.patch.object(m.os, "startfile", create=True) as opened:
+            self.memory.show()
+            opened.assert_called_once_with(self.memory.folder)
+            self.assertIn("## Habits", (self.memory.folder / "cues.md").read_text("utf-8"))
+            self.coffee()
+            before = (self.memory.folder / "cues.md").read_text("utf-8")
+            self.memory.show()
+            self.assertEqual((self.memory.folder / "cues.md").read_text("utf-8"), before)
 
 
 class Never(Base):
@@ -368,11 +366,10 @@ class LookingBack(Base):
         self.assertEqual(self.memory.tease("Where are my SOCKS?"), "loses socks")
         self.assertEqual(self.memory.tease("Where are my socks?", ["habits/loses socks"]), "")
         self.assertEqual(self.memory.tease("What's the capital of Peru?"), "")
-        self.memory.edit({"id": "habits", "facts": ["names files final_final_2", ""]})
+        cues = self.memory.folder / "cues.md"       # as the user edits it
+        cues.write_text(cues.read_text("utf-8").replace("- loses socks", "- names files final_final_2"), "utf-8")
+        self.assertIn("names files final_final_2", self.memory.habits())
         self.assertEqual(self.memory.tease("open the file"), "")
-        self.assertEqual(self.memory.items()["habits"], ["names files final_final_2"])
-        with self.assertRaises(ValueError):
-            self.memory.edit({"id": "habits", "facts": ["x y"] * 6})
 
     def test_it_stops_when_the_user_needs_juno(self):
         manager = agent.Manager()

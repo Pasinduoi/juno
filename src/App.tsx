@@ -168,11 +168,7 @@ export default function App() {
 
   // Load chats from localStorage (validated so bad data can't crash the UI)
   useEffect(() => {
-    const parsed = parseStoredChats(localStorage.getItem("terminal_chats"));
-    setChats(parsed);
-    if (parsed.length > 0) {
-      setActiveChatId(parsed[0].id);
-    }
+    setChats(parseStoredChats(localStorage.getItem("terminal_chats")));
     chatsHydratedRef.current = true;
   }, []);
 
@@ -554,8 +550,14 @@ export default function App() {
     if (id) setOpenRun(id);
   };
 
+  const goTo = (id: "chat" | "voice" | "agent") => {
+    setView(id);
+    // Chat opens on its first page. Only a reply that is still being written stays in sight.
+    if (id === "chat" && !streaming) setActiveChatId(null);
+  };
+
   const railButton = (id: "chat" | "voice" | "agent", label: string, icon: React.ReactNode, badge?: React.ReactNode) => (
-    <button type="button" onClick={() => setView(id)} aria-current={view === id ? "page" : undefined}
+    <button type="button" onClick={() => goTo(id)} aria-current={view === id ? "page" : undefined}
       className={`relative flex h-14 w-full flex-col items-center justify-center gap-1 text-[11px] font-semibold transition-colors ${
         view === id ? "bg-ink text-paper" : "text-ink-2 hover:bg-shade hover:text-ink"}`}>
       {icon}{label}{badge}

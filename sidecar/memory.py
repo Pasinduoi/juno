@@ -320,10 +320,10 @@ class Memory:
             lines = [f"- {a}" for a in plain[part]] if part in plain else [c.line() for c in cues if c.kind == part]
             text += f"\n## {name}\n" + "".join(line + "\n" for line in lines)
         if len(text) - len(_INTRO) > CUES_LIMIT:
-            raise Refused("Not saved: the memory list is full. Something has to be deleted first, in Settings, Memory.")
+            raise Refused("Not saved: the memory list is full. Something has to be forgotten first.")
         _write(self.folder / "cues.md", text)
 
-    def _change(self, what: str, action, paths: list[Path], show: bool = True) -> dict:
+    def _change(self, what: str, action, paths: list[Path]) -> dict:
         """Do it, and keep what was there before."""
         paths = [self.folder / "cues.md", *paths]
         before = {p: _read(p) for p in paths}
@@ -337,7 +337,7 @@ class Memory:
                     _write(path, text)
             raise
         after = {p: _read(p) for p in paths}
-        change = {"id": uuid.uuid4().hex[:8], "text": what, "at": time.time(), "before": before, "after": after, "show": show}
+        change = {"id": uuid.uuid4().hex[:8], "text": what, "at": time.time(), "before": before, "after": after}
         if after != before:
             self._changes = [*self._changes, change][-20:]
             self.changed()
@@ -346,7 +346,7 @@ class Memory:
     def last(self) -> dict | None:
         """What was saved or forgotten last, to show it with an Undo."""
         change = self._changes[-1] if self._changes else None
-        if change and (not change["show"] or change["id"] == self._quiet or time.time() - change["at"] > 60):
+        if change and (change["id"] == self._quiet or time.time() - change["at"] > 60):
             return None
         return {k: change[k] for k in ("id", "text", "at")} if change else None
 
@@ -354,9 +354,9 @@ class Memory:
         with self._lock:
             change = next((c for c in self._changes if c["id"] == change_id), None)
             if not change:
-                raise ValueError("That can't be undone any more. You can change it in Settings, Memory.")
+                raise ValueError("That can't be undone any more. You can change it in the memory folder.")
             if any(_read(p) != text for p, text in change["after"].items()):
-                raise ValueError("This changed again since. Edit it in Settings, Memory.")
+                raise ValueError("This changed again since. Edit it in the memory folder.")
             for path, text in change["before"].items():
                 if text is None:
                     path.unlink(missing_ok=True)
@@ -436,7 +436,7 @@ class Memory:
         if len(text) > FILE_LIMIT[cue.kind]:
             raise Refused(f"Not saved: that would make “{cue.about}” too long. Shorten it, or use another topic.")
         if new and len(cues) >= MOST:
-            raise Refused("Not saved: memory is full. Something has to be deleted first, in Settings, Memory.")
+            raise Refused("Not saved: memory is full. Something has to be forgotten first.")
         given = words.split(",") if isinstance(words, str) else list(words or ())
         given = [w for w in (" ".join(words_in(str(w)))[:40] for w in given) if set(words_in(w)) - _COMMON]
         cue.words = list(dict.fromkeys([*cue.words, *given]))[:WORDS_MOST] or [w for w in words_in(cue.about) if w not in _COMMON][:WORDS_MOST]
@@ -489,7 +489,7 @@ class Memory:
                     options += [(score(f"{x} {cue.about}"), 3 if score(x) else 0, ("line", cue, x)) for x in self.body(cue).split("\n") if x.strip()]
             best = max(options, key=lambda o: (o[0], o[1]), default=(0, 0, None))
             if best[0] < .5:
-                raise Refused("Nothing was deleted: no memory fits that. They are listed in Settings, Memory.")
+                raise Refused("Nothing was deleted: no memory fits that. They are in the memory folder, which Settings, Memory opens.")
             kind, where, text = best[2]
             text = text.lstrip("-* ")
             if kind == "always":
@@ -501,7 +501,7 @@ class Memory:
                 self._rewrite(where, "\n".join(rest), always, cues, f"Forgot: {text}")
             return f"Deleted from memory: {text}"
 
-    def _rewrite(self, cue: Cue, text: str, always, cues, what: str, show: bool = True) -> None:
+    def _rewrite(self, cue: Cue, text: str, always, cues, what: str) -> None:
         path = self._path(cue.kind, cue.file)
 
         def action() -> None:
@@ -511,60 +511,11 @@ class Memory:
             else:
                 path.unlink(missing_ok=True)
                 self._save(always, [c for c in cues if c is not cue])
-        self._change(what, action, [path], show)
+        self._change(what, action, [path])
 
-    # ── for Settings ──
-
-    def items(self) -> dict:
-        always, cues = self.load()
-        return {"always": always, "habits": self.habits(), "files": [{"id": f"{c.kind}/{c.file}", "kind": c.kind, "about": c.about, "words": c.words, "text": self.body(c)} for c in cues],
-                "folder": str(self.folder), "limits": {**FILE_LIMIT, "always": ALWAYS_LONG}}
-
-    def edit(self, item: dict) -> None:
-        """The user's own change in Settings. It can say anything but secrets and permissions."""
+    def show(self) -> None:
+        """Opens the folder, where the user reads and edits everything themselves."""
         with self._lock:
-            always, cues = self.load()
-            if item.get("id") == "always":
-                facts = [f for f in (_line(x, 1000) for x in item.get("facts", [])) if f]
-                if len(facts) > ALWAYS_MOST or any(len(f) > ALWAYS_LONG for f in facts):
-                    raise ValueError(f"Up to {ALWAYS_MOST} facts of {ALWAYS_LONG} characters fit here.")
-                self._no_secrets(" \n ".join(facts))
-                self._change("Edited", lambda: self._save(facts, cues), [], show=False)
-                return
-            if item.get("id") == "habits":
-                habits = [h for h in (_line(x, 1000) for x in item.get("facts", [])) if h]
-                if len(habits) > HABITS_MOST or any(len(h) > HABIT_LONG for h in habits):
-                    raise ValueError(f"Up to {HABITS_MOST} habits of {HABIT_LONG} characters fit here.")
-                self._no_secrets(" \n ".join(habits))
-                self._change("Edited", lambda: self._save(always, cues, habits), [], show=False)
-                return
-            cue = self._by_id(cues, item.get("id"))
-            text, about = str(item.get("text") or "").strip(), _line(item.get("about"), ABOUT_LONG)
-            if not text or not about:
-                raise ValueError("Fill in what it is about and the text. To remove it, use Delete.")
-            if len(text) > FILE_LIMIT[cue.kind]:
-                raise ValueError(f"That is too long. {FILE_LIMIT[cue.kind]} characters fit in one file.")
-            words = [w for w in (_line(w, 40).lower() for w in item.get("words", [])) if w][:WORDS_MOST]
-            self._no_secrets(f"{text} {about}")
-            cue.about, cue.words = about, words or cue.words
-            self._rewrite(cue, text, always, cues, "Edited", show=False)
-
-    @staticmethod
-    def _no_secrets(text: str) -> None:
-        try:
-            check_safe(text)
-        except Refused as exc:
-            raise ValueError(str(exc)) from None
-
-    def delete(self, item_id: str) -> None:
-        with self._lock:
-            always, cues = self.load()
-            cue = self._by_id(cues, item_id)
-            self._rewrite(cue, "", always, cues, f"Deleted: {cue.about}")
-
-    @staticmethod
-    def _by_id(cues: list[Cue], item_id: object) -> Cue:
-        cue = next((c for c in cues if f"{c.kind}/{c.file}" == item_id), None)
-        if not cue:
-            raise ValueError("That memory no longer exists.")
-        return cue
+            if "## habits" not in (_read(self.folder / "cues.md") or "").lower():   # so that each heading is there to write under
+                self._save(*self.load())
+        os.startfile(self.folder)

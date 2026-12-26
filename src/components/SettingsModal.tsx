@@ -139,7 +139,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {category === "memory" && (
               <>
                 <Heading title="Memory" about="What the agent knows about you, and steps that worked before. It uses them in tasks and in the Voice tab." />
-                {open && agent && <MemorySettings saving={agent.memory.saving} rev={agent.memory.last?.id ?? ""} onChanged={onAgentChanged} />}
+                {open && agent && <MemorySettings saving={agent.memory.saving} onChanged={onAgentChanged} />}
               </>
             )}
 

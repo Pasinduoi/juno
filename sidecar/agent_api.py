@@ -97,21 +97,10 @@ def settings(body: AgentSettings) -> dict:
     return {"ok": True}
 
 
-@router.get("/memory")
-def memory() -> dict:
-    return _try(manager.memory.items)
-
-
-@router.put("/memory")
-def edit_memory(body: dict) -> dict:
-    _try(manager.memory.edit, body)
-    return _try(manager.memory.items)
-
-
-@router.delete("/memory/{kind}/{file}")
-def delete_memory(kind: str, file: str) -> dict:
-    _try(manager.memory.delete, f"{kind}/{file}")
-    return _try(manager.memory.items)
+@router.post("/memory/folder")
+def memory_folder() -> dict:
+    _try(manager.memory.show)
+    return {"ok": True}
 
 
 @router.post("/memory/undo/{change_id}")

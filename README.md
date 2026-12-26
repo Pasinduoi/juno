@@ -33,7 +33,7 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 
 ## Memory
 
-The agent remembers what you tell it to ("remember that I take oat milk", "when I say movie time, open Netflix"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. In the Voice tab it also teases you about small habits that your own words showed, such as putting things off (never health, looks, money or relationships). See, edit and delete everything in **Settings, Memory**, where you can also stop it saving.
+The agent remembers what you tell it to ("remember that I take oat milk", "when I say movie time, open Netflix"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. In the Voice tab it also teases you about small habits that your own words showed, such as putting things off (never health, looks, money or relationships). Everything it knows is in text files, which **Settings, Memory** opens and where you can also stop it saving.
 
 - It is all plain text on your PC, in `~/.juno/memory`: `cues.md` is a short list that the agent always gets, and `topics/` and `skills/` hold one small file for each line in it.
 - `sidecar/memory.py` picks the files by the words in your message, without the model: two at most, and only a few lines in a spoken conversation, because every 100 tokens take the engine about a quarter of a second to read. The list sits in the fixed part of the instructions, which the engine reads once.

@@ -20,7 +20,7 @@ function Note({ change, onChanged }: { change: Change; onChanged: () => void }) 
 
   if (gone) return null;
   const undo = async () => {
-    try { await api(`/agent/memory/undo/${change.id}`, "POST"); setGone(true); onChanged(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work. Change it in Settings, Memory."); }
+    try { await api(`/agent/memory/undo/${change.id}`, "POST"); setGone(true); onChanged(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work. Change it in the memory folder."); }
   };
   return (
     <div role="status" onMouseEnter={() => setHeld(true)} onMouseLeave={() => setHeld(false)} onFocus={() => setHeld(true)} onBlur={() => setHeld(false)}
