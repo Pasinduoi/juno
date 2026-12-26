@@ -19,6 +19,10 @@ export interface Talk {
 const NO_TALK: Talk = { phase: "off", run: "", heard: "", note: "" };
 type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };
 
+/** How loud it is right now, 0 to 1: you while the mic listens, Juno while it talks. It arrives 15
+ *  times a second, so it is read by the drawing on the Voice page and never redraws the page itself. */
+export const sound = { level: 0, at: 0 };
+
 const NOTE_TIME = 5000;
 
 /** Dictation, reading aloud and conversations, done by voice.py on this PC. `onText` gets what
@@ -44,7 +48,11 @@ export function useVoice(onText: (text: string) => void) {
 
   const handle = useCallback((e: VoiceEvent) => {
     if (e.event === "listening" || e.event === "transcribing" || e.event === "speaking") setState(e.event);
-    else if (e.event === "level") { if (levels.current) setLevel(Number(e.value ?? 0)); }
+    else if (e.event === "level") {
+      sound.level = Number(e.value ?? 0);
+      sound.at = performance.now();
+      if (levels.current) setLevel(sound.level);
+    }
     else if (e.event === "talk") {
       const now = e as unknown as Talk;
       setTalk(now);

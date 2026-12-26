@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw Juno's artwork: the engraved Jupiter, the film grain and the app icon.
+"""Draw Juno's artwork: the engraved Jupiter and Saturn, the film grain and the app icon.
 
 The paper background comes from make-paper.py.
 
@@ -87,6 +87,42 @@ def jupiter(size: int, lines: int, film: bool = False) -> Image.Image:
     return Image.fromarray(out).resize((size, size), Image.LANCZOS)
 
 
+def saturn(size: int, lines: int, opening: float) -> Image.Image:
+    """Calmer than Jupiter: fine, even bands, a six-sided cloud at the pole and the shadow of its rings.
+    `opening` is how far the rings are tipped towards us, in radians. Its rings are drawn by the app."""
+    s = size * 2
+    y, x = np.mgrid[0:s, 0:s] / (s - 1) * 2 - 1
+    x, y = x / 0.985, y / 0.985 / 0.92
+    r2 = x**2 + y**2
+    z = np.sqrt(np.clip(1 - r2, 0, 1))
+    up = -y * np.cos(opening) + z * np.sin(opening)  # towards the north pole
+    side, out_ = x, z * np.cos(opening) + y * np.sin(opening)
+    lat, lon = np.arcsin(np.clip(up, -1, 1)), np.arctan2(side, out_)
+    # The hexagon: near the pole the bands follow six straight sides.
+    near = np.exp(-(((np.pi / 2 - lat) / 0.42) ** 4))
+    corner = np.abs((lon / (np.pi / 3)) % 1 - 0.5) * 2
+    band_lat = lat + 0.028 * near * (corner**2 - 0.33) + 0.006 * noise(lon * 4, lat * 12, 3)
+
+    belts = sum(a * np.exp(-(((band_lat - np.radians(c)) / np.radians(w)) ** 2)) for c, w, a in (
+        (76, 3, .8), (58, 4, .3), (40, 5, .45), (21, 4, .6), (6, 3, .25), (-14, 5, .5), (-32, 5, .4)))
+    light = np.clip(-0.62 * x - 0.38 * y + 0.72 * z, 0, 1)
+    dark = np.clip(1.12 - 1.05 * light**0.8, 0, 1)
+    shadow = np.exp(-(((lat + 0.20 + 0.05 * np.cos(lon)) / 0.055) ** 4))  # of the rings
+    tone = np.clip(0.16 + 0.42 * belts + 0.05 * noise(lon * 7, lat * 40, 8, 4) + 0.95 * dark**1.5 + shadow, 0.02, 0.99)
+    phase = np.abs((band_lat / np.pi * lines) % 1 - 0.5) * 2
+    ink = (phase < tone) | (np.abs(r2 - 0.995) < 0.006)
+    inside = r2 <= 1
+
+    out = np.zeros((s, s, 4), np.uint8)
+    out[inside] = (*LIGHT, 255)
+    out[ink & inside] = (*INK, 255)
+    out[..., :3][out[..., 3] == 0] = INK
+    film = np.kron(specks((s // 4 + 1, s // 4 + 1), 23), np.ones((4, 4)))[:s, :s]
+    day = np.clip(light * 1.5 + 0.16 * film, 0, 1)[..., None]
+    out[..., :3] = np.clip(INK + (out[..., :3].astype(float) - INK) * day**0.8, 0, 255)
+    return Image.fromarray(out).resize((size, size), Image.LANCZOS)
+
+
 def grain(size=512) -> Image.Image:
     """Black and white specks over everything on the home screen. The tile has no seam."""
     n = specks((size, size), 7, soft=0.2)
@@ -126,6 +162,7 @@ if __name__ == "__main__":
     assets.mkdir(parents=True, exist_ok=True)
     (ROOT / "build").mkdir(exist_ok=True)
     jupiter(600, 46, film=True).save(assets / "jupiter.webp", quality=86, method=6)
+    saturn(560, 64, 0.36).save(assets / "saturn.webp", quality=86, method=6)
     grain().save(assets / "grain.webp", lossless=True, method=6)
     icon().save(ROOT / "build" / "app-icon.png")
-    print("Wrote jupiter.webp, grain.webp and app-icon.png")
+    print("Wrote jupiter.webp, saturn.webp, grain.webp and app-icon.png")

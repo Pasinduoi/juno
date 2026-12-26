@@ -3,8 +3,9 @@ import { LEVELS, type AgentState, type Run } from "../lib/agent";
 import { api } from "../lib/api";
 import { VOICE_SAVED, type Talk } from "../lib/voice";
 import { ApprovalCard } from "./agent/ApprovalCard";
-import { JunoOrb } from "./JunoOrb";
+import { MicGlyph } from "./Glyphs";
 import { Markdown } from "./Markdown";
+import { RingChart } from "./RingChart";
 import { Switch } from "./Switch";
 import { doing } from "./agent/RunView";
 
@@ -54,7 +55,7 @@ function useSwitches() {
   return { on, setFlow, error };
 }
 
-/** Talking with the agent out loud: one big mic, and what is being said. */
+/** Talking with the agent out loud: Saturn's rings show the sound, next to what is being said. */
 export function VoiceView({ talk, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
   const { phase } = talk;
   const { on: { flow, wake }, setFlow, error: switchError } = useSwitches();
@@ -78,48 +79,61 @@ export function VoiceView({ talk, converse, run, agent, ready, installed, onStep
     );
   }
 
+  const title = asking && phase !== "listening" ? "I need your OK" : wake && !on ? "Say “Juno”, or press the mic" : TITLES[phase];
+  // Words need room on the left, so Saturn moves over.
+  const words = asking || talk.heard !== "";
+  const locked = !ready && !on;
+
   return (
-    <div className="relative min-h-0 flex-1 overflow-y-auto">
-      <div className="flex min-h-full flex-col items-center justify-center px-6 py-8 text-center">
-        <div className={asking ? "-my-10 scale-[.6]" : ""}>
-          <JunoOrb phase={phase} onPress={() => converse("tap")} disabled={!ready && !on} />
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="absolute inset-0 overflow-hidden">
+        <div data-words={words || undefined} className={`ring-place absolute top-[37%] max-md:top-[30%] max-md:scale-75 ${words ? "left-[80%] max-lg:opacity-30" : "left-[62%]"}`}>
+          <RingChart phase={phase} />
+          <button type="button" tabIndex={-1} aria-hidden onClick={() => converse("tap")} disabled={locked} className="absolute left-[-130px] top-[-130px] size-[260px] rounded-full" />
         </div>
+        <div className="grain" />
+      </div>
 
-        <div role="status">
-          <h2 className="font-serif text-[34px] leading-tight">{asking && phase !== "listening" ? "I need your OK" : wake && !on ? "Say “Juno”, or press the mic" : TITLES[phase]}</h2>
-          <p className="mx-auto mt-1 min-h-[21px] max-w-md truncate whitespace-normal text-[14px] text-ink-2">{!ready && !on ? "The model is still loading." : now}</p>
-          {talk.note && <p className="rise mt-2 text-[14px] font-semibold text-red-deep">{talk.note}</p>}
-        </div>
-
-        {asking && (
-          <div className="mt-5 flex w-full max-w-2xl flex-col gap-4 text-left">{run.approvals.map((a) => <ApprovalCard key={a.id} approval={a} onAnswered={refresh} />)}</div>
-        )}
-
-        {on && (
-          <div className="mt-5 flex gap-2">
-            <button type="button" onClick={() => converse("end")} className="btn">End conversation</button>
-            {(phase === "working" || phase === "speaking") && <button type="button" onClick={() => converse("stop")} className="btn btn-line">Stop this</button>}
+      <div className="pointer-events-none relative flex min-h-0 flex-1 flex-col overflow-y-auto">
+        <div className={`pointer-events-auto mt-auto pb-8 pl-[max(1.5rem,5%)] pr-6 pt-8 ${words ? "w-[min(600px,54%)] max-lg:w-full" : "max-w-[720px]"}`}>
+          <div role="status">
+            <h2 className={`font-serif leading-[.98] ${words ? "text-[44px]" : "text-[60px] max-lg:text-[48px]"}`}>{title}</h2>
+            <p className="mt-3 min-h-[21px] max-w-md text-[14px] text-ink-2">{locked ? "The model is still loading." : now}</p>
+            {talk.note && <p className="rise mt-2 max-w-md text-[14px] font-semibold text-red-deep">{talk.note}</p>}
           </div>
-        )}
 
-        {talk.heard && (
-          <section aria-label="Conversation" className="mt-8 w-full max-w-2xl border-t border-rule pt-5 text-left">
-            <p className="ml-auto w-fit max-w-[85%] bg-slab px-4 py-2 text-[15px] text-on-slab select-text">{talk.heard}</p>
-            {answer && <div className="mt-4 select-text"><Markdown text={answer} /></div>}
-            <p className="mt-5 flex gap-5 text-[13px]">
-              {talk.run && <button type="button" onClick={() => onSteps(talk.run)} className="text-ink-2 underline underline-offset-4 hover:text-red">See every step</button>}
-              <button type="button" onClick={() => converse("fresh")} className="text-ink-2 underline underline-offset-4 hover:text-red">Start a new conversation</button>
-            </p>
-          </section>
-        )}
+          {asking && (
+            <div className="mt-5 flex flex-col gap-4">{run.approvals.map((a) => <ApprovalCard key={a.id} approval={a} onAnswered={refresh} />)}</div>
+          )}
 
-        <div className="mt-8 w-full max-w-md text-left">
-          <Switch title="Free flow" on={flow} onChange={setFlow}
-            about={flow ? "The mic stays on during a conversation, so you can talk over Juno. Works best with headphones." : "Talk over Juno while it works or answers."} />
+          {talk.heard && (
+            <section aria-label="Conversation" className="mt-6 border-t border-rule pt-5">
+              <p className="w-fit max-w-full bg-slab px-4 py-2 text-[15px] text-on-slab select-text">{talk.heard}</p>
+              {answer && <div className="mt-4 select-text"><Markdown text={answer} /></div>}
+              <p className="mt-5 flex gap-5 text-[13px]">
+                {talk.run && <button type="button" onClick={() => onSteps(talk.run)} className="text-ink-2 underline underline-offset-4 hover:text-red">See every step</button>}
+                <button type="button" onClick={() => converse("fresh")} className="text-ink-2 underline underline-offset-4 hover:text-red">Start a new conversation</button>
+              </p>
+            </section>
+          )}
         </div>
-        {switchError && <p role="alert" className="mt-2 text-[14px] text-red-deep">{switchError}</p>}
+      </div>
 
-        {agent && <p className="note mt-6">Permission: {LEVELS[agent.settings.level].name}. Change it in Settings.</p>}
+      <div className="relative z-10 px-6 pb-5 pt-2 max-md:px-3">
+        {switchError && <p role="alert" className="mx-auto mb-2 max-w-3xl text-[14px] text-red-deep">{switchError}</p>}
+        <div className="mx-auto flex max-w-3xl flex-wrap items-center gap-x-5 gap-y-2 border border-ink-3 bg-sheet p-2">
+          <button type="button" onClick={() => converse("tap")} disabled={locked} data-live={phase === "listening" || undefined} className="talk-key"
+            aria-label={phase === "off" ? "Start talking" : phase === "listening" ? "Finish speaking" : "Interrupt and talk"}><MicGlyph size={26} /></button>
+          <div className="min-w-0 flex-1">
+            <Switch title="Free flow" on={flow} onChange={setFlow} about={flow ? "Talk over Juno any time. Best with headphones." : "Talk over Juno while it works or answers."} />
+          </div>
+          {on ? (
+            <div className="flex gap-2">
+              {(phase === "working" || phase === "speaking") && <button type="button" onClick={() => converse("stop")} className="btn btn-line">Stop this</button>}
+              <button type="button" onClick={() => converse("end")} className="btn">End conversation</button>
+            </div>
+          ) : agent && <p className="note pr-2 text-right max-md:hidden">{LEVELS[agent.settings.level].name}<br />Change it in Settings</p>}
+        </div>
       </div>
     </div>
   );

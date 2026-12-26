@@ -62,7 +62,7 @@ The agent remembers what you tell it to ("remember that I take oat milk", "when 
 
 ## Voice
 
-**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Say "Juno, stop" or press the mic to interrupt, and press End to finish. Juno also understands when you are done ("that's all, thanks", "never mind", "right, I'm off to bed"): it turns the mic off without another word. Work that is still going carries on, except after "never mind". The mic also goes off after a minute without a word.
+**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Saturn's rings show the sound: yours runs in to the planet in red, Juno's runs out from it. Say "Juno, stop" or press the mic to interrupt, and press End to finish. Juno also understands when you are done ("that's all, thanks", "never mind", "right, I'm off to bed"): it turns the mic off without another word. Work that is still going carries on, except after "never mind". The mic also goes off after a minute without a word.
 
 - **Hotkeys** work from any app while Juno is open: Ctrl+Alt+J talks, Ctrl+Alt+K stops everything. Change them in Settings, Voice.
 - **The wake word** (the switch "Say “Juno” to start" in Settings, Voice, off at first): say "Juno, what's the weather?" from any app. The mic is then always on while Juno is open. The sound is checked on this PC, and everything that doesn't start with the name is dropped.

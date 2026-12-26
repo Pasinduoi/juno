@@ -124,7 +124,16 @@
 .voice-level i:is(:first-child, :last-child) { --part: .45; }
 .voice-level i:is(:nth-child(2), :nth-child(4)) { --part: .75; }
 
-/* The big mic of the voice page and the small one on top of other windows. It keeps still. */
+/* The voice page: Saturn makes room for words, and the mic sits in the bar like Chat's message box. */
+.ring-place { width: 0; height: 0; transition: left .7s var(--ease-orbit), opacity .4s; }
+.ring-place .note { transition: opacity .3s; }
+.ring-place[data-words] .note { opacity: 0; animation: none; }
+.ring-moon { border-radius: 50%; background: var(--color-ink); box-shadow: 0 0 0 4px var(--color-paper); will-change: transform; }
+.talk-key { display: grid; place-items: center; width: 56px; height: 56px; flex-shrink: 0; color: var(--color-sheet); background: var(--color-ink); transition: background-color .15s; }
+.talk-key:hover:not(:disabled), .talk-key[data-live] { background: var(--color-red); }
+.talk-key:disabled { opacity: .35; }
+
+/* The mic of the small Juno on top of other windows. It keeps still. */
 .talk-mic { position: relative; display: grid; place-items: center; width: 300px; height: 300px; }
 .talk-mic > * { grid-area: 1 / 1; }
 .talk-orbit { position: relative; width: 224px; height: 224px; border: 1px dashed var(--color-ink-3); border-radius: 50%; pointer-events: none; }
