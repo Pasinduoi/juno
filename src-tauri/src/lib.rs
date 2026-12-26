@@ -1,7 +1,10 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
@@ -10,6 +13,18 @@ use tauri_plugin_shell::ShellExt;
 /// Holds the running Python inference sidecar so we can shut it down on exit.
 #[derive(Default)]
 struct SidecarState(Mutex<Option<CommandChild>>);
+
+/// Set once Juno really ends. Until then closing the window only hides it.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// How Juno is started with Windows: in the tray, without its window.
+const HIDDEN: &str = "--hidden";
+/// `Juno.exe --quit` ends a Juno that runs in the tray, for updates.
+const QUIT: &str = "--quit";
+
+/// Must be the same for every window, or the second one can't open. The first three are
+/// the defaults. The last keeps reminders and questions on time after hours in the tray.
+const WEBVIEW: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,IntensiveWakeUpThrottling";
 
 /// Shared by the window and the sidecar, so no website or other program can use the agent.
 struct Token(String);
@@ -118,6 +133,7 @@ async fn show_orb(app: tauri::AppHandle, show: bool) -> Result<(), String> {
         .focused(false)
         .focusable(false)
         .visible(false)
+        .additional_browser_args(WEBVIEW)
         .build()
         .map_err(|e| e.to_string())?;
     let saved = orb_file(&app).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
@@ -136,12 +152,136 @@ async fn orb_size(app: tauri::AppHandle, wide: bool) {
     }
 }
 
-#[tauri::command]
-async fn show_main(app: tauri::AppHandle) {
+fn open_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+#[tauri::command]
+async fn show_main(app: tauri::AppHandle) {
+    open_window(&app);
+}
+
+/// Ends Juno the same way as its window did, so that chats are saved and the card is freed.
+fn quit(app: &tauri::AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let _ = window.close();
+        }
+        None => app.exit(0),
+    }
+}
+
+/// This file exists when closing the window should end Juno.
+fn ends_marker(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("close-ends"))
+}
+
+fn stays_open(app: &tauri::AppHandle) -> bool {
+    !ends_marker(app).is_some_and(|marker| marker.exists())
+}
+
+#[cfg(windows)]
+mod start_with_windows {
+    use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+
+    const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    /// Where Task Manager notes what the user switched off there.
+    const SWITCHED_OFF: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+    const NAME: &str = "Juno";
+
+    pub fn is_on() -> bool {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let listed = user.open_subkey(RUN).and_then(|key| key.get_value::<String, _>(NAME)).is_ok();
+        let off = user.open_subkey(SWITCHED_OFF).and_then(|key| key.get_raw_value(NAME))
+            .is_ok_and(|value| value.bytes.first().is_some_and(|b| b & 1 == 1));
+        listed && !off
+    }
+
+    pub fn set(on: bool) -> std::io::Result<()> {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = user.open_subkey_with_flags(SWITCHED_OFF, winreg::enums::KEY_SET_VALUE) {
+            let _ = key.delete_value(NAME);
+        }
+        let (key, _) = user.create_subkey(RUN)?;
+        if on {
+            let exe = std::env::current_exe()?;
+            return key.set_value(NAME, &format!("\"{}\" {}", exe.display(), super::HIDDEN));
+        }
+        match key.delete_value(NAME) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod start_with_windows {
+    pub fn is_on() -> bool {
+        false
+    }
+    pub fn set(_on: bool) -> std::io::Result<()> {
+        Err(std::io::Error::other("Only on Windows"))
+    }
+}
+
+#[derive(serde::Serialize)]
+struct Background {
+    stays: bool,
+    starts: bool,
+}
+
+/// Whether Juno goes on without its window, and whether it starts with Windows.
+#[tauri::command]
+fn background(app: tauri::AppHandle) -> Background {
+    Background { stays: stays_open(&app), starts: start_with_windows::is_on() }
+}
+
+#[tauri::command]
+fn set_background(app: tauri::AppHandle, stays: Option<bool>, starts: Option<bool>) -> Result<Background, String> {
+    if let (Some(stays), Some(marker)) = (stays, ends_marker(&app)) {
+        if stays {
+            let _ = std::fs::remove_file(&marker);
+        } else {
+            if let Some(dir) = marker.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            std::fs::write(&marker, "").map_err(|e| e.to_string())?;
+        }
+    }
+    if let Some(starts) = starts {
+        start_with_windows::set(starts).map_err(|e| e.to_string())?;
+    }
+    Ok(background(app))
+}
+
+/// The icon next to the clock. A click opens Juno, a right click also offers to end it.
+fn add_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Juno", true, None::<&str>)?;
+    let end = MenuItem::with_id(app, "quit", "Quit Juno", true, None::<&str>)?;
+    let mut tray = TrayIconBuilder::with_id("juno")
+        .tooltip("Juno")
+        .menu(&Menu::with_items(app, &[&open, &end])?)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => open_window(app),
+            "quit" => quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                open_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 /// Spawn the bundled Python inference sidecar (`juno-sidecar`).
@@ -208,15 +348,31 @@ fn restart_sidecar(app: tauri::AppHandle, state: State<'_, SidecarState>) -> Res
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first. A second Juno hands over to the one that already runs, and ends.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if args.iter().any(|a| a == QUIT) {
+                quit(app);
+            } else if !args.iter().any(|a| a == HIDDEN) {
+                open_window(app);
+            }
+        }))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(SidecarState::default())
         .manage(Token(new_token()))
-        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme, show_orb, orb_size, show_main])
+        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme, show_orb, orb_size, show_main, background, set_background])
         .on_window_event(|window, event| {
-            // Juno ends with its main window, so the small one must not keep it open.
-            if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
+            let WindowEvent::CloseRequested { api, .. } = event else { return };
+            if window.label() == "main" {
+                // Without a tray icon there would be no way back to a hidden window.
+                let app = window.app_handle();
+                if !QUITTING.load(Ordering::SeqCst) && stays_open(app) && app.tray_by_id("juno").is_some() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
+                // Juno ends with its main window, so the small one must not keep it open.
                 close_orb(window.app_handle());
                 free_sidecar(window.app_handle());
                 // Closed while minimised, the window can take minutes to go.
@@ -227,8 +383,18 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            let args: Vec<String> = std::env::args().collect();
+            if args.iter().any(|a| a == QUIT) {
+                std::process::exit(0); // there was no Juno to end
+            }
+            if let Err(err) = add_tray(app.handle()) {
+                eprintln!("No tray icon: {err}");
+            }
             if dark_marker(app.handle()).is_some_and(|marker| marker.exists()) {
                 paint_window(app.handle(), true);
+            }
+            if !args.iter().any(|a| a == HIDDEN) || app.tray_by_id("juno").is_none() {
+                open_window(app.handle());
             }
             match spawn_sidecar(&app.handle()) {
                 Ok(child) => {

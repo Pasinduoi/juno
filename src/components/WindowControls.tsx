@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -15,6 +16,9 @@ export function WindowControls() {
     return () => void stop.then((off) => off());
   }, []);
 
+  const [stays, setStays] = useState(false);
+  const look = () => void invoke<{ stays: boolean }>("background").then((b) => setStays(b.stays)).catch(() => {});
+
   const icon = (d: string) => (
     <svg width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" strokeWidth="1.1" aria-hidden><path d={d} /></svg>
   );
@@ -25,8 +29,8 @@ export function WindowControls() {
         onClick={() => void getCurrentWindow().minimize()}>{icon("M.5 5.500h10")}</button>
       <button type="button" tabIndex={-1} aria-label={maximized ? "Restore" : "Maximise"} title={maximized ? "Restore" : "Maximise"} className={button}
         onClick={() => void getCurrentWindow().toggleMaximize()}>{icon(maximized ? "M.5 3h7.500v7.500H.5zM3 3V.5h7.500V8H8" : "M.5.5h10v10H.5z")}</button>
-      <button type="button" tabIndex={-1} aria-label="Close" title="Close" className={button.replace("hover:bg-shade hover:text-ink", "hover:bg-red hover:text-sheet")}
-        onClick={() => void getCurrentWindow().close()}>{icon("M.5.5l10 10M10.500.5l-10 10")}</button>
+      <button type="button" tabIndex={-1} aria-label="Close" title={stays ? "Close. Juno keeps running next to the clock" : "Close"} className={button.replace("hover:bg-shade hover:text-ink", "hover:bg-red hover:text-sheet")}
+        onPointerEnter={look} onClick={() => void getCurrentWindow().close()}>{icon("M.5.5l10 10M10.500.5l-10 10")}</button>
     </div>
   );
 }

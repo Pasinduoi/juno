@@ -1,7 +1,7 @@
 import { memo } from "react";
 import type { Message } from "../lib/types";
 import { formatMessageTime } from "../lib/time";
-import { Star } from "./Glyphs";
+import { FileGlyph, Star } from "./Glyphs";
 import { Markdown } from "./Markdown";
 
 export type GenerationStatus = "generating" | "complete";
@@ -22,9 +22,13 @@ export const ChatMessage = memo(function ChatMessage({ message, generationStatus
 
   if (isUser) {
     return (
-      <div className="group rise flex flex-col items-end gap-1 self-end max-w-[85%]">
+      <div id={`message-${message.id}`} className="group rise flex flex-col items-end gap-1 self-end max-w-[85%]">
         <div className="bg-slab px-4 py-2.5 text-on-slab [--link:var(--color-on-slab)] [&_code]:bg-slab-2! [&_blockquote]:border-on-slab! [&_blockquote]:text-on-slab!">
           {message.image && <img src={message.image} alt="Attached" className="mb-2 max-h-64 max-w-full object-contain" />}
+          {message.file && (
+            <p className="mb-1 flex items-center gap-2 text-[13px]"><FileGlyph size={16} className="shrink-0" /><span className="min-w-0 truncate font-semibold">{message.file.name}</span>
+              <span className="shrink-0 opacity-70">{message.file.pages} page{message.file.pages === 1 ? "" : "s"}</span></p>
+          )}
           {message.content && <Markdown text={message.content} />}
         </div>
         {stamp}
@@ -34,7 +38,7 @@ export const ChatMessage = memo(function ChatMessage({ message, generationStatus
 
   const writing = generationStatus === "generating";
   return (
-    <div className="group rise relative pl-9 max-md:pl-7">
+    <div id={`message-${message.id}`} className="group rise relative pl-9 max-md:pl-7">
       <span className="absolute left-0 top-[5px] flex w-4 justify-center">
         {writing ? <span className="orbiter" title="Writing"><i /></span>
           : <Star size={13} className={generationStatus === "complete" ? "stamp text-red" : "text-ink-3"} />}

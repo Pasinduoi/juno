@@ -27,6 +27,7 @@ from pathlib import Path
 
 import engine
 import memory_review as review
+import undo
 from agent_policy import HOME, LEVELS, Context, PathError, check_folder, judge, resolve, spoken_question
 from agent_desktop import APP_TOOLS
 from agent_tools import ToolError, run_tool, urls_in
@@ -55,7 +56,7 @@ SYSTEM_PROMPT = """You are Juno, an agent. You do tasks on the user's Windows PC
 - Prefer list_files, find_files, read, write, edit, move_file and trash_file. Use powershell only when they can't do the job, and never to click or type in apps.
 - write and move_file create missing folders by themselves, so never make a folder first.
 - Look before you change something. Do only what was asked.
-- For anything current or uncertain, use web_search, then web_fetch to read the best page. Name your sources.
+- For anything current or uncertain, use web_search, then web_fetch to read the best page. If the answer isn't in the part you see, use its find or read the next part before you give up. Name your sources.
 - You can use any app on this PC. open_app opens one or brings it to the front. see_window lists its text and numbered controls; click, type_text and press_keys then act on them. After each step, read what the window shows before the next one. Ask for a picture only when the text isn't enough, because pictures are slow.
 - For "look at this" or "what's on my screen", use see_screen. To be reminded or for a timer, use remind. For the lamp or lights, use lights straight away: Juno knows the lamp and there is no Bridge.
 - To message someone: open the app, find the person (in Discord press ctrl+k, type the name, press enter), check that the window title or message box names the right person, type the message, then press enter. {sending} If you can't find that exact person, or more than one fits, stop and say so.
@@ -283,6 +284,8 @@ class Run:
         if not self.process or self.process.poll() is not None:
             self._start()
         self.ctx.known_urls |= urls_in(message)
+        if self.data.pop("undid", None):
+            message = f"(I undid the file changes you made in this task, so the files are as they were before. Look again before you rely on them.)\n\n{message}"
         # The prompt keeps the time the task began. A changed prompt makes the model read
         # everything again, which takes seconds, so a new time goes with the message.
         now = _clock()
@@ -572,6 +575,7 @@ class Run:
             elif event.get("title") == "juno:tool":
                 try:
                     result = self._memory(payload["input"]) if payload["tool"] == "memory" else run_tool(self.ctx, payload["tool"], payload["input"])
+                    self._note_change(payload["tool"], payload["input"])
                     answer = result if isinstance(result, dict) else {"text": result}
                 except (ToolError, PathError, OSError, KeyError, ValueError) as exc:
                     answer = {"error": str(exc)}
@@ -659,17 +663,15 @@ class Run:
         return True
 
     def _keep_original(self, path: Path) -> None:
-        """Copy a file the first time a run changes it, so the change can be undone."""
-        changed = self.data.setdefault("changed", [])
-        if any(c["path"] == str(path) for c in changed):
-            return
-        entry = {"path": str(path), "original": ""}
-        if path.is_file():
-            copy = BACKUPS / self.data["id"] / f"{len(changed):03d}-{path.name}"
-            copy.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, copy)  # a failed copy blocks the change
-            entry["original"] = str(copy)
-        changed.append(entry)
+        """Copy a file before a run changes it, so the change can be undone."""
+        undo.before_write(self.data.setdefault("changed", []), path, BACKUPS / self.data["id"])
+
+    def _note_change(self, tool: str, args: dict) -> None:
+        changed, base = self.data.setdefault("changed", []), self.ctx.folders[0]
+        if tool == "move_file":
+            undo.moved(changed, resolve(args["from"], base), resolve(args["to"], base))
+        elif tool == "trash_file":
+            undo.trashed(changed, resolve(args["path"], base))
 
     # ── ending ────────────────────────────────────────────────────────
 
@@ -705,6 +707,7 @@ class Run:
         for step in self.data["steps"]:
             if step.get("status") == "running":
                 step["status"] = "failed"
+        undo.finished(self.data.get("changed", []))
         texts = [s["text"].strip() for s in self.data["steps"] if s["kind"] == "text" and s["text"].strip()]
         self.data.update(
             status=self._stopping or ("failed" if self._error else "done"),
@@ -731,6 +734,7 @@ class Manager:
         self.reminders = Reminders(lambda: _read_json(DATA / "reminders.json", []), self._save_reminders)
         self.memory = Memory()
         self.memory.changed = self.bump
+        self.kept: dict[str, dict] = {}  # deleted tasks whose files can still be put back
         self.saving = True  # whether anything new may be remembered
         self.talking: Callable[[], bool] = lambda: False  # a spoken conversation is going on
         self._used = _now()  # when the user last needed the model
@@ -862,6 +866,7 @@ class Manager:
         self.settings.update(_read_json(DATA / "settings.json", {}))
         self.schedules = _read_json(DATA / "schedules.json", [])
         self.saving = _read_json(DATA / "memory.json", {}).get("saving") is not False
+        self.kept = undo.kept(BACKUPS)
         self.reminders.start()
         for path in RUNS.glob("*.tmp"):  # half-finished saves
             path.unlink(missing_ok=True)
@@ -1036,6 +1041,32 @@ class Manager:
             (RUNS / f"{run_id}.json").unlink(missing_ok=True)
             for path in SESSIONS.rglob(f"*{run_id}*.jsonl"):
                 path.unlink(missing_ok=True)
+            undo.keep(BACKUPS / run_id, run.data)
+            self.kept = undo.kept(BACKUPS)
+            self.bump()
+
+    def undo(self, run_id: str, force: bool = False) -> dict:
+        """Put back the files a task changed, also after the task was deleted."""
+        with self.lock:
+            run = self.runs.get(run_id)
+            data = run.data if run else self.kept[run_id]
+            if run and data["status"] in (*LIVE, "queued"):
+                raise ValueError("Stop this task first.")
+            done, left = undo.undo(data.get("changed", []), BACKUPS / run_id, force)
+            if run:
+                if done:
+                    run.step("note", text=f"You undid {done} file change{'' if done == 1 else 's'}.")
+                    data["undid"] = True  # its next message says so, or it would trust its old work
+                run.touch()
+            else:
+                undo.save_kept(BACKUPS / run_id, data)
+                self.kept = undo.kept(BACKUPS)
+            self.bump()
+        return {"done": done, "left": left}
+
+    def drop_kept(self, run_id: str) -> None:
+        with self.lock:
+            del self.kept[run_id]
             shutil.rmtree(BACKUPS / run_id, ignore_errors=True)
             self.bump()
 
@@ -1096,7 +1127,7 @@ class Manager:
 
     def state(self) -> dict:
         with self.lock:
-            hidden = ("steps", "changed", "message", "memory", "recalled", "look_back", "reviewed")
+            hidden = ("steps", "changed", "message", "memory", "recalled", "look_back", "reviewed", "undid")
             runs = [{k: v for k, v in r.data.items() if k not in hidden}
                     | {"last": next((s.get("target") or s.get("text", "") for s in reversed(r.data["steps"])), "")[:160]}
                     for r in self.runs.values()]
@@ -1105,6 +1136,8 @@ class Manager:
                 "usable": isinstance(engine.current_server(), LlamaServer),
                 "settings": self.settings, "schedules": list(self.schedules), "reminders": list(self.reminders.items),
                 "memory": {"saving": self.saving, "last": self.memory.last()},
+                "kept": [{"id": k["id"], "task": k["task"], "deleted": k["deleted"], "files": len(undo.open_changes(k["changed"])),
+                          "left": sum("left" in c for c in undo.open_changes(k["changed"]))} for k in self.kept.values()],
                 "runs": sorted(runs, key=lambda r: r["created"], reverse=True),
             }
 

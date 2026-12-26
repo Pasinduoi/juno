@@ -14,7 +14,8 @@ sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 from agent import Repeats, next_time
 from agent_desktop import DesktopError, Plan, click_sends, parse_keys, sends, spends
 from agent_policy import HOME, Context, PathError, check_folder, judge
-from agent_tools import ToolError, _check_host, find_files, list_files, move_file, trash_file
+from agent_tools import ToolError, find_files, list_files, move_file, trash_file
+from webpages import PageError, check_host
 
 
 class FakeDesktop:
@@ -214,8 +215,8 @@ class Policy(unittest.TestCase):
         self.ctx.known_urls.add("https://example.com/a?b=1")
         self.assertEqual(self.says("web_fetch", url="https://example.com/a?b=1"), "allow")
         for url in ("http://127.0.0.1:8765/", "http://localhost/", "http://192.168.1.1/", "http://[::1]/", "http://0x7f.1/"):
-            with self.assertRaises(ToolError, msg=url):
-                _check_host(url)
+            with self.assertRaises(PageError, msg=url):
+                check_host(url)
 
     def test_folder_choice(self):
         for bad in ("C:\\", str(HOME), str(HOME / ".ssh"), "C:\\Windows", str(HOME / "AppData"), "Z:\\nope"):

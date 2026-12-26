@@ -67,10 +67,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+import chat_extras
 import engine
 import voice_api
 from agent import manager as agent_manager
 from agent_api import router as agent_router
+from webpages import PageError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -108,6 +110,7 @@ load_state: dict[str, str | None] = {"status": "idle", "error": None, "model": N
 class ChatMessage(BaseModel):
     role: str
     content: str | list  # list for multimodal content (image_url + text parts)
+    files: list[str] = []  # attached PDFs, by their number
 
 
 class ChatRequest(BaseModel):
@@ -320,6 +323,28 @@ async def reload_model(payload: dict[str, str]) -> dict:
     }
 
 
+@app.post("/chat/files")
+async def add_chat_file(request: Request, name: str) -> dict:
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > chat_extras.MOST_BYTES:
+            raise HTTPException(413, "This PDF is too big. The limit is 60 MB.")
+    try:
+        return await asyncio.get_running_loop().run_in_executor(None, chat_extras.add_pdf, name, bytes(data))
+    except PageError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.delete("/chat/files/{file_id}")
+def remove_chat_file(file_id: str) -> dict:
+    try:
+        chat_extras.remove_file(file_id)
+    except KeyError as exc:
+        raise HTTPException(404, "That no longer exists.") from exc
+    return {"ok": True}
+
+
 @app.post("/chat/cancel")
 def cancel_chat() -> dict:
     engine.cancel_generation()
@@ -336,7 +361,7 @@ async def chat(request: ChatRequest) -> StreamingResponse:
 
     agent_manager.needed()
     messages = [m.model_dump() for m in request.messages]
-    system = request.system
+    system, question = chat_extras.prepare(messages, request.system, agent_manager.memory)
     temperature = request.temperature
     max_tokens = request.max_tokens
     internet_enabled = request.internet_enabled
@@ -355,6 +380,7 @@ async def chat(request: ChatRequest) -> StreamingResponse:
                     max_tokens=max_tokens,
                     internet_enabled=internet_enabled,
                     think=think,
+                    question=question,
                 ):
                     loop.call_soon_threadsafe(queue.put_nowait, token)
             except Exception as exc:  # noqa: BLE001

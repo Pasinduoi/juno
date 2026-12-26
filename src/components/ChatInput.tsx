@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { VoiceControls } from "../lib/voice";
 import { Mascot, type MascotState } from "./Mascot";
-import { CloseGlyph, GlobeGlyph, ImageGlyph, MicGlyph, ThinkGlyph } from "./Glyphs";
+import type { ChatFile } from "../lib/types";
+import { ClipGlyph, CloseGlyph, FileGlyph, GlobeGlyph, MicGlyph, ThinkGlyph } from "./Glyphs";
 
 interface ChatInputProps {
   value: string;
@@ -15,6 +16,11 @@ interface ChatInputProps {
   pendingImage?: string | null;
   /** Called with a data URL when the user picks an image, or null to clear. */
   onImageAttach?: (dataUrl: string | null) => void;
+  /** A PDF staged for the next message; a name alone while it is being read. */
+  pendingFile?: Partial<ChatFile> | null;
+  fileError?: string;
+  /** Called with a PDF the user picks, or null to clear. */
+  onFileAttach?: (file: File | null) => void;
   /** Whether the active model supports vision input. */
   multimodal?: boolean;
   /** Whether internet search is currently enabled. */
@@ -40,6 +46,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   demonic = false,
   pendingImage = null,
   onImageAttach,
+  pendingFile = null,
+  fileError = "",
+  onFileAttach,
   multimodal = false,
   internetEnabled = false,
   onInternetToggle,
@@ -70,6 +79,11 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
+      onFileAttach?.(file);
+      e.target.value = "";
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       onImageAttach?.(reader.result as string);
@@ -130,6 +144,15 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             )}
           </p>
         )}
+        {fileError && <p role="alert" className="rise mb-2 text-[13px] text-red-deep">{fileError}</p>}
+        {pendingFile && (
+          <p className="rise mb-2 flex w-fit max-w-full items-center gap-2 border border-ink bg-sheet py-1.5 pl-3 pr-1.5 text-[13px]" role="status">
+            {pendingFile.id ? <FileGlyph size={16} /> : <span className="orbiter"><i /></span>}
+            <span className="min-w-0 truncate font-semibold">{pendingFile.name}</span>
+            <span className="shrink-0 text-ink-3">{pendingFile.id ? `${pendingFile.pages} page${pendingFile.pages === 1 ? "" : "s"}` : "Reading"}</span>
+            <button type="button" onClick={() => onFileAttach?.(null)} aria-label="Remove PDF" className="flex h-6 w-6 shrink-0 items-center justify-center hover:text-red"><CloseGlyph size={12} /></button>
+          </p>
+        )}
         {pendingImage && (
           <div className="rise relative mb-2 inline-block">
             <img src={pendingImage} alt="Attached" className="h-20 w-20 border border-ink object-cover" />
@@ -151,13 +174,9 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             rows={1}
             disabled={locked}
           />
-          {multimodal && (
-            <>
-              <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
-              <button type="button" onClick={() => fileInputRef.current?.click()} disabled={locked} title="Attach a picture" aria-label="Attach a picture"
-                className={`icon-btn ${pendingImage ? "text-red" : ""}`}><ImageGlyph /></button>
-            </>
-          )}
+          <input ref={fileInputRef} type="file" accept={multimodal ? "image/*,.pdf" : ".pdf"} className="hidden" onChange={handleFileChange} />
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={locked} title={multimodal ? "Attach a picture or PDF" : "Attach a PDF"} aria-label={multimodal ? "Attach a picture or PDF" : "Attach a PDF"}
+            className={`icon-btn ${pendingImage || pendingFile ? "text-red" : ""}`}><ClipGlyph /></button>
           {voice && (
             <button type="button" onClick={voiceState === "listening" ? voice.finish : voice.listen} disabled={locked || voiceState === "starting" || voiceState === "transcribing"}
               aria-pressed={voiceState === "listening"} aria-label="Speak" title={voiceState === "listening" ? "Done speaking" : "Speak your message. You can check it before sending"}
@@ -172,7 +191,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           {streaming ? (
             <button type="button" onClick={onStop} className="btn bg-red border-red">Stop</button>
           ) : (
-            <button type="button" onClick={onSend} disabled={disabled || (!value.trim() && !pendingImage)} className="btn">Send</button>
+            <button type="button" onClick={onSend} disabled={disabled || Boolean(pendingFile && !pendingFile.id) || (!value.trim() && !pendingImage && !pendingFile)} className="btn">Send</button>
           )}
         </div>
       </div>

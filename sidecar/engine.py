@@ -363,7 +363,7 @@ _WEB_TOOLS = [
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "A concise, specific search query.",
+                        "description": "A few words that the right page would contain, such as: python downloads latest release. Leave out months and years unless the user named one.",
                     }
                 },
                 "required": ["query"],
@@ -489,6 +489,7 @@ def stream_chat(
     max_tokens: int | None = None,
     internet_enabled: bool = False,
     think: bool = False,
+    question: str = "",
 ) -> Generator[str, None, None]:
     global _llm
     if _llm is None:
@@ -532,8 +533,16 @@ def stream_chat(
     with _lock:
         # ── Internet / tool-calling path ──────────────────────────────────
         if internet_enabled:
-            from search import search_web  # noqa: PLC0415
+            from search import read_links, search_and_read  # noqa: PLC0415
             import json as _json  # noqa: PLC0415
+
+            # Pages the user links to are simply read.
+            links = list(dict.fromkeys(u.rstrip(".,;:!?") for u in re.findall(r"https?://[^\s<>\"')\]]+", question)))
+            if links:
+                yield f"__SEARCHING__:{links[0]}"
+                _inject_search_context(chat_messages, links[0], read_links(links, question))
+                yield from _stream_text(chat_messages, max_tokens, temperature, profile, last_user_text, think)
+                return
 
             # Non-streaming probe: the model sees the full conversation and
             # decides whether a web search is warranted.  We trust this decision:
@@ -571,7 +580,7 @@ def stream_chat(
             if query:
                 # Search needed — inject results as plain text and stream the answer.
                 yield f"__SEARCHING__:{query}"
-                result = search_web(query)
+                result = search_and_read(query, question)
                 _inject_search_context(chat_messages, query, result)
             # Whether or not we searched, stream the final answer.
             # If no search: full conversation context lets the model handle

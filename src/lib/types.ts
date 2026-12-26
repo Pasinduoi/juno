@@ -4,6 +4,8 @@ export interface Message {
   content: string;
   /** Base64 data URL of an attached image (display only — stripped from localStorage). */
   image?: string;
+  /** An attached PDF. The engine keeps its text, on this PC. */
+  file?: ChatFile;
   /** Unix ms from the user's machine when the message was sent/completed. */
   createdAt?: number;
   /** What the model thought before answering (this session only — stripped from localStorage). */
@@ -11,6 +13,8 @@ export interface Message {
   /** How long it thought, in seconds. */
   thoughtFor?: number;
 }
+
+export interface ChatFile { id: string; name: string; pages: number }
 
 export interface HealthResponse {
   status: "idle" | "loading" | "ready" | "error";

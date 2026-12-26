@@ -262,14 +262,21 @@ class Memory:
             text += line + "\n"
         return text.rstrip()
 
+    def for_chat(self) -> str:
+        """The same for the chat, which has no tools: no files to open, no steps and no jokes."""
+        always, cues = self.load()
+        lines = [f"- {_line(a, ALWAYS_LONG)}" for a in always[:ALWAYS_MOST]]
+        about = "; ".join(c.about for c in cues[:MOST] if c.kind == "topics")
+        return "\n".join([*lines, *([f"You also know about: {about}. Juno adds the details when they come up."] if about else [])])
+
     # ── matching ──
 
-    def match(self, message: str, skip: Iterable[str] = ()) -> list[Cue]:
+    def match(self, message: str, skip: Iterable[str] = (), kinds: Iterable[str] = KINDS) -> list[Cue]:
         """The files whose words are in the message, best first."""
         roots, skip = set(_roots(message)), set(skip)
         found = []
         for cue in self.load()[1]:
-            if f"{cue.kind}/{cue.file}" in skip:
+            if cue.kind not in kinds or f"{cue.kind}/{cue.file}" in skip:
                 continue
             # Of a cue of several words, each one that says something must be there, in any order.
             hits = {t for w in cue.words if (t := frozenset(_telling(w))) and t <= roots}
@@ -285,10 +292,10 @@ class Memory:
         most = max(found, key=lambda f: f[0], default=(0, ""))
         return most[1] if most[0] else ""
 
-    def recall(self, message: str, spoken: bool, skip: Iterable[str] = ()) -> tuple[str, list[Cue]]:
+    def recall(self, message: str, spoken: bool, skip: Iterable[str] = (), kinds: Iterable[str] = KINDS) -> tuple[str, list[Cue]]:
         """What to put in front of the user's message, and which files it came from."""
         room, parts, used = ROOM_SPOKEN if spoken else ROOM, [], []
-        for cue in self.match(message, skip):
+        for cue in self.match(message, skip, kinds):
             text = self.body(cue)
             if len(text) > room and spoken:
                 kept = ""

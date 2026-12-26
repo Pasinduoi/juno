@@ -6,6 +6,7 @@ import { Markdown } from "../Markdown";
 import { TrashGlyph } from "../Glyphs";
 import { LatestButton } from "../LatestButton";
 import { ApprovalCard } from "./ApprovalCard";
+import { ChangedFiles } from "./ChangedFiles";
 import { StatusMark, statusName } from "./StatusMark";
 
 const VERBS: Record<string, string> = {
@@ -84,7 +85,7 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
             </div>
             {live
               ? <button type="button" onClick={() => act(api(`/agent/runs/${run.id}/stop`, "POST"))} className="btn btn-line shrink-0">Stop</button>
-              : <button type="button" aria-label="Delete this task and its log" title="Delete this task and its log" onClick={() => act(api(`/agent/runs/${run.id}`, "DELETE"), onDeleted)} className="icon-btn"><TrashGlyph /></button>}
+              : <button type="button" aria-label="Delete this task and its log" title={run.changed.some((c) => !c.undone) ? "Delete this task. Its file changes can still be undone for 30 days, in Settings, Agent" : "Delete this task and its log"} onClick={() => act(api(`/agent/runs/${run.id}`, "DELETE"), onDeleted)} className="icon-btn"><TrashGlyph /></button>}
           </header>
 
           <ol className="relative mt-6 flex flex-col gap-3">
@@ -103,14 +104,7 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
           <div className="mt-6 flex flex-col gap-4">
             {run.approvals.map((a) => <ApprovalCard key={a.id} approval={a} onAnswered={onChanged} />)}
           </div>
-          {!live && run.changed.length > 0 && (
-            <details className="mt-6 border-t border-rule pt-3 text-[13px]">
-              <summary className="cursor-pointer text-ink-2 hover:text-red">{run.changed.length} {run.changed.length === 1 ? "file" : "files"} changed</summary>
-              <ul className="mt-2 flex flex-col gap-2 font-mono text-[12px] select-text">
-                {run.changed.map((c) => <li key={c.path} className="break-all">{c.path}<br /><span className="text-ink-3">{c.original ? `Original kept: ${c.original}` : "New file"}</span></li>)}
-              </ul>
-            </details>
-          )}
+          {!live && run.changed.length > 0 && <ChangedFiles run={run} act={act} />}
         </div>
       </div>
       <LatestButton shown={away} onClick={jump} />

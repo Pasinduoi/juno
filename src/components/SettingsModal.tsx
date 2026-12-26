@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from "react";
-import type { AgentState, Level } from "../lib/agent";
+import { formatWhen, type AgentState, type Level } from "../lib/agent";
 import { api } from "../lib/api";
 import { THEMES, type Theme } from "../lib/theme";
 import { FolderPicker } from "./agent/FolderPicker";
 import { LevelPicker } from "./agent/LevelPicker";
 import type { VoiceControls } from "../lib/voice";
+import { BackgroundSettings } from "./BackgroundSettings";
 import { CloseGlyph } from "./Glyphs";
 import { MemorySettings } from "./MemorySettings";
 import { VoiceSettings } from "./VoiceSettings";
@@ -14,6 +15,7 @@ const CATEGORIES = [
   { id: "agent", label: "Agent" },
   { id: "memory", label: "Memory" },
   { id: "voice", label: "Voice" },
+  { id: "background", label: "Background" },
   { id: "look", label: "Look" },
 ] as const;
 type CategoryId = (typeof CATEGORIES)[number]["id"];
@@ -37,6 +39,10 @@ function AgentSettings({ agent, onChanged }: { agent: AgentState; onChanged: () 
       setError(e instanceof Error ? e.message : "Couldn't save. Try again.");
     }
   };
+  const act = async (call: Promise<unknown>) => {
+    setError("");
+    try { await call; onChanged(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work. Try again."); }
+  };
   const { folders, level } = agent.settings;
   return (
     <>
@@ -45,6 +51,23 @@ function AgentSettings({ agent, onChanged }: { agent: AgentState; onChanged: () 
       <FolderPicker folders={folders} onChange={(f) => save(f, level)} />
       <h4 className="mb-2 mt-7 text-[14px] font-bold">Permission</h4>
       <LevelPicker value={level} onChange={(l) => save(folders, l)} />
+      {agent.kept.length > 0 && (
+        <>
+          <h4 className="mb-1 mt-7 text-[14px] font-bold">Deleted tasks</h4>
+          <p className="mb-3 max-w-[62ch] text-[13px] text-ink-2">For 30 days after you delete a task, you can still put its files back.</p>
+          <ul className="flex flex-col border-t border-rule">
+            {agent.kept.map((k) => (
+              <li key={k.id} className="flex flex-wrap items-center gap-2 border-b border-rule py-2 text-[14px]">
+                <span className="min-w-[12rem] flex-1"><span className="line-clamp-1">{k.task}</span>
+                  <span className={`block text-[12px] ${k.left ? "text-red-deep" : "text-ink-3"}`}>
+                    {k.left ? `${k.left} not put back, because newer files are there or it was no longer possible` : `${k.files} file change${k.files === 1 ? "" : "s"}, deleted ${formatWhen(k.deleted)}`}</span></span>
+                <button type="button" className="btn btn-line" onClick={() => void act(api(`/agent/runs/${k.id}/undo`, "POST", { force: k.left > 0 }))}>{k.left ? "Put back anyway" : "Undo changes"}</button>
+                <button type="button" className="btn btn-line" onClick={() => void act(api(`/agent/kept/${k.id}`, "DELETE"))}>Delete copies</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {error && <p role="alert" className="mt-4 text-[14px] text-red-deep">{error}</p>}
       <p className="mt-7 max-w-[62ch] border-t border-rule pt-4 text-[13px] text-ink-2">
         Passwords, keys and Windows files are always off limits to its file tools. With Full access they can also look in app data, except where sign-ins are kept. Commands can reach everything you can, so read the ones it asks about.
@@ -138,7 +161,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {category === "memory" && (
               <>
-                <Heading title="Memory" about="What the agent knows about you, and steps that worked before. It uses them in tasks and in the Voice tab." />
+                <Heading title="Memory" about="What the agent knows about you, and steps that worked before. It uses them in tasks and in the Voice tab. Chat knows the facts too." />
                 {open && agent && <MemorySettings saving={agent.memory.saving} onChanged={onAgentChanged} />}
               </>
             )}
@@ -147,6 +170,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <>
                 <Heading title="Voice" about="How Juno sounds, and how you call it." />
                 {open && <VoiceSettings controls={voice} />}
+              </>
+            )}
+
+            {category === "background" && (
+              <>
+                <Heading title="Background" about="What Juno does when its window is closed." />
+                {open && <BackgroundSettings />}
               </>
             )}
 

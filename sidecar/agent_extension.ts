@@ -56,8 +56,12 @@ export default function (pi: ExtensionAPI) {
 
   tool("web_search", "Search the web. Returns titles, snippets and links.",
     Type.Object({ query: Type.String({ description: "Short, specific search query" }) }));
-  tool("web_fetch", "Read a web page as text. Prefer links returned by web_search.",
-    Type.Object({ url: Type.String({ description: "Full http(s) address" }) }));
+  tool("web_fetch", "Read a web page or a PDF on the web as text. Prefer links returned by web_search. Long pages come in parts: use find to go straight to what you need, or part to read on.",
+    Type.Object({
+      url: Type.String({ description: "Full http(s) address" }),
+      find: Type.Optional(Type.String({ description: "Show only the places in the whole page with these words" })),
+      part: Type.Optional(Type.Number({ description: "Which part of a long page; default is 1" })),
+    }));
   tool("list_files", "List what is in a folder, with sizes and dates.",
     Type.Object({ path: Type.Optional(Type.String({ description: "Folder; default is the working folder" })) }));
   tool("find_files", "Find files under a folder by name and/or by text inside them.",

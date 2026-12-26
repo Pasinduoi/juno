@@ -31,6 +31,25 @@ It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is u
 
 Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`. Tests: `python sidecar/test_agent_policy.py`.
 
+### Undo
+
+A finished task lists the files it wrote, moved or put in the Recycle Bin, with **Undo changes**. Files that changed again afterwards are left alone unless you insist, and what Undo replaces is copied too. When you delete a task you can still undo it for 30 days, in Settings, Agent. What commands and apps changed can't be undone. Code: `sidecar/undo.py`.
+
+### Long pages
+
+The agent reads web pages and PDFs on the web in parts of 10,000 characters, or asks for the places with certain words. Code: `sidecar/webpages.py`. Tests for this, Undo and the chat: `sidecar/test_undo_pages.py`.
+
+## Chat
+
+- It knows the facts in Juno's memory, but only the agent and Voice save new ones.
+- The paperclip takes a PDF. A short one is read whole; of a long one it gets the beginning and the pages that fit your question. The text stays in `~/.juno/chat-files` until you delete the chat. Scanned PDFs without text don't work.
+- With web search on (the globe), it reads the best pages, and pages you link to.
+- The chat list has a search box for all your old messages.
+
+## Running in the background
+
+Closing the window keeps Juno in the tray, next to the clock, so schedules, reminders and the wake word go on. Right-click the icon and choose **Quit Juno** to end it and free the graphics card. Settings, Background, turns this off, and turns on starting with Windows. `Juno.exe --quit` ends it from a script, for example before an update.
+
 ## Memory
 
 The agent remembers what you tell it to ("remember that I take oat milk", "when I say movie time, open Netflix"), and learns lasting preferences and steps that worked by itself. Say "forget that…" to drop something. In the Voice tab it also teases you about small habits that your own words showed, such as putting things off (never health, looks, money or relationships). Everything it knows is in text files, which **Settings, Memory** opens and where you can also stop it saving.

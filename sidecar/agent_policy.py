@@ -223,10 +223,11 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
         url = str(args.get("url", "")).strip()
         if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
             return Verdict("deny", "Only http and https addresses work.")
+        looks = f"\nLooking for: {args['find']}"[:200] if args.get("find") else f"\nPart {args['part']}" if args.get("part") else ""
         # A made-up address can carry private text out, so only known ones are automatic.
         if ctx.level == "full" or url.rstrip("/") in ctx.known_urls or _homepage(url):
-            return Verdict("allow", "", url)
-        return Verdict("ask", "This address didn't come from you, a search or a page it read.", url)
+            return Verdict("allow", "", url + looks)
+        return Verdict("ask", "This address didn't come from you, a search or a page it read.", url + looks, key=f"web_fetch\n{url}")
 
     if tool == "powershell":
         command = str(args.get("command", ""))

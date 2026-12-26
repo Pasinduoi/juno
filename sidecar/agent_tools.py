@@ -7,27 +7,20 @@ from __future__ import annotations
 
 import ctypes
 import fnmatch
-import ipaddress
 import os
 import re
 import shutil
-import socket
 import sys
 import time
 from datetime import datetime
-from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
-
-import httpx
 
 from agent_desktop import APP_TOOLS, NOTE, DesktopError, screen_picture
 from agent_policy import Context, is_private, resolve
 from lamps import LAMPS, LampError
 from search import search_web
+from webpages import PageError, read_page, show
 
-_MAX_PAGE_BYTES = 3_000_000
-_MAX_PAGE_CHARS = 10_000
 _MAX_LISTED = 150
 _SEARCH_SECONDS = 20
 _URL = re.compile(r"https?://[^\s<>\"')\]]+")
@@ -42,116 +35,13 @@ def urls_in(text: str) -> set[str]:
     return {u.rstrip(".,;:!?/") for u in _URL.findall(text)}
 
 
-def _tidy(text: str) -> str:
-    text = re.sub(r"[ \t\xa0]+", " ", text)
-    return re.sub(r"\s*\n\s*(\n\s*)*", "\n", text).strip()
-
-
-class _PageText(HTMLParser):
-    SKIP = {"script", "style", "noscript", "svg", "nav", "footer", "form", "template", "iframe"}
-    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "section", "article", "pre", "td"}
-
-    def __init__(self, base: str) -> None:
-        super().__init__(convert_charrefs=True)
-        self.base, self.title = base, ""
-        self.parts: list[str] = []
-        self.links: list[tuple[str, str]] = []
-        self._skip: list[str] = []
-        self._in_title = False
-        self._href: str | None = None
-        self._link_text = ""
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self._skip.append(tag)
-        elif tag == "title":
-            self._in_title = True
-        elif tag == "a" and not self._skip:
-            self._href, self._link_text = dict(attrs).get("href"), ""
-        if tag in self.BLOCK:
-            self.parts.append("\n- " if tag == "li" else "\n")
-
-    def handle_endtag(self, tag):
-        if tag in self._skip:
-            while self._skip and self._skip.pop() != tag:
-                pass
-        elif tag == "title":
-            self._in_title = False
-        elif tag == "a" and self._href:
-            url = urljoin(self.base, self._href)
-            if url.startswith("http") and self._link_text.strip():
-                self.links.append((_tidy(self._link_text)[:80], url))
-            self._href = None
-
-    def handle_data(self, data):
-        if self._in_title:
-            self.title += data
-        elif not self._skip:
-            self.parts.append(data)
-            if self._href:
-                self._link_text += data
-
-
-def _public(address: str) -> bool:
-    return ipaddress.ip_address(address.split("%")[0]).is_global
-
-
-def _check_host(url: str) -> None:
-    """Keep the agent away from this PC's own services and the home network."""
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ToolError("Only http and https pages can be read.")
+def web_fetch(ctx: Context, url: str, find: str = "", part: int = 1) -> str:
     try:
-        found = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError) as exc:
-        raise ToolError(f"Couldn't find {parts.hostname}.") from exc
-    if not all(_public(item[4][0]) for item in found):
-        raise ToolError("Addresses on this PC or the local network are off limits.")
-
-
-def web_fetch(ctx: Context, url: str) -> str:
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Accept": "text/html,text/plain,*/*"}
-    try:
-        with httpx.Client(timeout=20, trust_env=False, headers=headers) as client:
-            for _ in range(6):
-                _check_host(url)
-                with client.stream("GET", url) as response:
-                    stream = response.extensions.get("network_stream")
-                    peer = stream.get_extra_info("server_addr") if stream else None
-                    if peer and not _public(peer[0]):
-                        raise ToolError("Addresses on this PC or the local network are off limits.")
-                    if response.is_redirect:
-                        url = urljoin(url, response.headers["location"])
-                        continue
-                    if response.is_error:
-                        raise ToolError(f"The site answered with error {response.status_code}.")
-                    kind = response.headers.get("content-type", "").lower()
-                    if kind and not re.search(r"text|json|xml", kind):
-                        raise ToolError(f"This isn't a readable page ({kind.split(';')[0]}).")
-                    body = b""
-                    for chunk in response.iter_bytes():
-                        body += chunk
-                        if len(body) > _MAX_PAGE_BYTES:
-                            break
-                    text = body.decode(response.encoding or "utf-8", "replace")
-                    break
-            else:
-                raise ToolError("The page redirected too many times.")
-    except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise ToolError(f"Couldn't open the page: {type(exc).__name__}") from exc
-
-    links = ""
-    if "html" in kind or text.lstrip()[:1] == "<":
-        page = _PageText(url)
-        page.feed(text)
-        text = f"{_tidy(page.title)}\n\n{_tidy(''.join(page.parts))}"
-        seen = dict((u, t) for t, u in page.links if len(u) < 300)
-        shown = list(seen.items())[:25]
-        ctx.known_urls.update(u.rstrip("/") for u, _ in shown)
-        links = "\n\nLinks:\n" + "\n".join(f"- {t}: {u}" for u, t in shown) if shown else ""
-    if len(text) > _MAX_PAGE_CHARS:
-        text = text[:_MAX_PAGE_CHARS] + "\n[Page cut here]"
-    return f"{_WEB_NOTE}{url}\n{text}{links}"
+        text, links = show(read_page(url), find, part)
+    except PageError as exc:
+        raise ToolError(str(exc)) from exc
+    ctx.known_urls.update(u.rstrip("/") for u in links)
+    return _WEB_NOTE + text
 
 
 def web_search(ctx: Context, query: str) -> str:
@@ -277,7 +167,7 @@ def run_tool(ctx: Context, tool: str, args: dict) -> str | dict:
     if tool == "web_search":
         return web_search(ctx, str(args["query"]))
     if tool == "web_fetch":
-        return web_fetch(ctx, str(args["url"]))
+        return web_fetch(ctx, str(args["url"]), str(args.get("find") or ""), int(args.get("part") or 1))
     if tool == "list_files":
         return list_files(resolve(args.get("path"), base), ctx.level == "full")
     if tool == "find_files":

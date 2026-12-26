@@ -22,6 +22,10 @@ class Reply(BaseModel):
     text: str
 
 
+class Undo(BaseModel):
+    force: bool = False  # also files that changed after the task
+
+
 class Decision(BaseModel):
     decision: str
     note: str = ""
@@ -81,6 +85,17 @@ def seen(run_id: str) -> dict:
 @router.delete("/runs/{run_id}")
 def delete(run_id: str) -> dict:
     _try(manager.delete, run_id)
+    return {"ok": True}
+
+
+@router.post("/runs/{run_id}/undo")
+def undo(run_id: str, body: Undo) -> dict:
+    return _try(manager.undo, run_id, body.force)
+
+
+@router.delete("/kept/{run_id}")
+def drop_kept(run_id: str) -> dict:
+    _try(manager.drop_kept, run_id)
     return {"ok": True}
 
 

@@ -1,6 +1,6 @@
 import { API, apiFetch } from "./api";
 import { stampMessage } from "./time";
-import { isTauri } from "./types";
+import { isTauri, type ChatFile } from "./types";
 
 export async function fetchHealth() {
   const res = await fetch(`${API}/health`);
@@ -47,6 +47,18 @@ export async function listDirectory(path?: string): Promise<FsListing> {
   return res.json();
 }
 
+/** Hands a PDF to the engine, which reads its text and keeps that on this PC. */
+export async function addPdf(file: File): Promise<ChatFile> {
+  const res = await apiFetch(`/chat/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't read this PDF. Try again.");
+  return data;
+}
+
+export function removePdf(id: string) {
+  void apiFetch(`/chat/files/${id}`, { method: "DELETE" }).catch(() => {});
+}
+
 export interface ChatOptions {
   system?: string;
   temperature?: number;
@@ -69,16 +81,18 @@ export async function streamChat(
   const apiMessages = messages.map((m: any) => {
     if (m.role !== "user") return { role: m.role, content: m.content };
     const text = stampMessage(m.content, m.createdAt);
+    const files = m.file ? [m.file.id] : undefined;
     if (m.image) {
       return {
         role: m.role,
+        files,
         content: [
           { type: "image_url", image_url: { url: m.image } },
           { type: "text", text },
         ],
       };
     }
-    return { role: m.role, content: text };
+    return { role: m.role, files, content: text };
   });
   const body: Record<string, unknown> = { messages: apiMessages };
   if (options.system) body.system = options.system;

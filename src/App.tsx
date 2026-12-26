@@ -13,14 +13,16 @@ import { OrbitChart } from "./components/OrbitChart";
 import { WindowControls } from "./components/WindowControls";
 import { Wordmark } from "./components/Wordmark";
 import {
+  addPdf,
   cancelGeneration,
   fetchHealth,
   getSavedModelPath,
   pickModelFile,
   reloadModel,
+  removePdf,
   streamChat,
 } from "./lib/inference";
-import type { HealthResponse, Message, Chat } from "./lib/types";
+import type { HealthResponse, Message, Chat, ChatFile } from "./lib/types";
 import { isTauri } from "./lib/types";
 import { CHAT_INSTRUCTIONS, MAX_TOKENS, TEMPERATURE } from "./lib/instructions";
 import { SettingsModal } from "./components/SettingsModal";
@@ -93,6 +95,8 @@ export default function App() {
   });
   const [hereticActive, setHereticActive] = useState(false);
   const [pendingImage, setPendingImage] = useState<string | null>(null);
+  const [pendingFile, setPendingFile] = useState<Partial<ChatFile> | null>(null);
+  const [fileError, setFileError] = useState("");
   const [internetEnabled, setInternetEnabled] = useState<boolean>(
     () => localStorage.getItem("internetEnabled") === "true",
   );
@@ -140,6 +144,25 @@ export default function App() {
   const changeInput = (text: string) => {
     if (!text.trim()) spokenRef.current = false;
     setInput(text);
+  };
+
+  // Only the newest choice counts: another file, or a click on the cross, may come before it is read.
+  const readingRef = useRef(0);
+  const attachFile = async (file: File | null) => {
+    const turn = ++readingRef.current;
+    if (pendingFile?.id) removePdf(pendingFile.id);
+    setFileError("");
+    setPendingFile(file && { name: file.name });
+    if (!file) return;
+    try {
+      const held = await addPdf(file);
+      if (turn === readingRef.current) setPendingFile(held);
+      else removePdf(held.id);
+    } catch (e) {
+      if (turn !== readingRef.current) return;
+      setPendingFile(null);
+      setFileError(e instanceof Error ? e.message : "Couldn't read this PDF. Try again.");
+    }
   };
 
   const handleInternetToggle = () => {
@@ -320,8 +343,19 @@ export default function App() {
     setActiveChatId(newChat.id);
   };
 
+  const openChat = (id: string, message?: string) => {
+    setActiveChatId(id);
+    // A chat opens at its end, so go to the message after that.
+    if (message) requestAnimationFrame(() => requestAnimationFrame(() => {
+      const found = document.getElementById(`message-${message}`);
+      found?.scrollIntoView({ block: "center" });
+      found?.animate({ opacity: [0.25, 1] }, 900);
+    }));
+  };
+
   const handleDeleteChat = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
+    chats.find((c) => c.id === id)?.messages.forEach((m) => m.file && removePdf(m.file.id));
     setChats((prev) => prev.filter((c) => c.id !== id));
     if (activeChatId === id) {
       setActiveChatId(null);
@@ -366,10 +400,11 @@ export default function App() {
 
   const handleSend = async () => {
     const text = input.trim();
-    if ((!text && !pendingImage) || streaming || health?.status !== "ready") return;
+    if ((!text && !pendingImage && !pendingFile) || (pendingFile && !pendingFile.id) || streaming || health?.status !== "ready") return;
 
     const sentAt = Date.now();
-    const title = text.slice(0, 30) + (text.length > 30 ? "..." : "");
+    const name = text || pendingFile?.name || "Picture";
+    const title = name.slice(0, 30) + (name.length > 30 ? "..." : "");
 
     // Resolve the chat we're sending into. If there's no active chat — or the
     // active id is stale (points at a chat that no longer exists) — start a
@@ -384,6 +419,7 @@ export default function App() {
       role: "user",
       content: text,
       image: pendingImage ?? undefined,
+      file: (pendingFile as ChatFile | null) ?? undefined,
       createdAt: sentAt,
     };
     const assistantMsg: Message = {
@@ -421,6 +457,8 @@ export default function App() {
     else if (voice.state !== "off") voice.cancel();
     setInput("");
     setPendingImage(null);
+    setPendingFile(null);
+    setFileError("");
     setStreaming(true);
     jumpToLatest();
 
@@ -613,7 +651,7 @@ export default function App() {
               onResize={handleSidebarResize}
               onClose={() => setShowSidebar(false)}
               onNew={handleNewChat}
-              onSelect={setActiveChatId}
+              onSelect={openChat}
               onFavorite={handleToggleFavorite}
               onDelete={handleDeleteChat}
             />
@@ -621,7 +659,7 @@ export default function App() {
               {messages.length === 0 && (
                 <div className="absolute inset-0 overflow-hidden">
                   <div className="absolute left-[64%] top-[36%] max-md:left-[60%] max-md:top-[30%] max-md:scale-75"><OrbitChart /></div>
-                  <div className="absolute bottom-28 left-[max(1.5rem,5%)] w-[min(500px,72%)]">
+                  <div className={`absolute left-[max(1.5rem,5%)] w-[min(500px,72%)] ${pendingFile ? "bottom-40" : "bottom-28"}`}>
                     <Wordmark onHereticChange={setHereticActive} />
                     <p className="rise mt-4 font-serif text-[22px] italic leading-tight" style={{ animationDelay: ".3s" }}>A closed loop, a digital ghost.</p>
                   </div>
@@ -657,6 +695,9 @@ export default function App() {
                 demonic={hereticActive}
                 pendingImage={pendingImage}
                 onImageAttach={setPendingImage}
+                pendingFile={pendingFile}
+                fileError={fileError}
+                onFileAttach={(file) => void attachFile(file)}
                 multimodal={health?.multimodal ?? false}
                 internetEnabled={internetEnabled}
                 onInternetToggle={handleInternetToggle}

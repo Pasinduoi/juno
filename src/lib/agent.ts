@@ -25,8 +25,23 @@ export interface RunSummary {
 
 export interface Run extends Omit<RunSummary, "last"> {
   steps: Step[];
-  changed: { path: string; original: string }[];
+  changed: Change[];
 }
+
+/** One file change of a task, see sidecar/undo.py. */
+export interface Change {
+  path: string;
+  /** A copy from before the task, or "" for a new file. */
+  original?: string;
+  moved_from?: string;
+  trashed?: number;
+  undone?: boolean;
+  /** Why it couldn't be undone. */
+  left?: string;
+}
+
+/** A deleted task whose files can still be put back. */
+export interface Kept { id: string; task: string; deleted: number; files: number; left: number }
 
 export type Repeat = "once" | "hours" | "daily" | "weekdays" | "weekly";
 
@@ -41,6 +56,7 @@ export interface AgentState {
   rev: number; installed: boolean; usable: boolean;
   settings: { folders: string[]; level: Level };
   schedules: Schedule[]; runs: RunSummary[]; reminders: Reminder[];
+  kept: Kept[];
   memory: { saving: boolean; last: { id: string; text: string; at: number } | null };
 }
 
