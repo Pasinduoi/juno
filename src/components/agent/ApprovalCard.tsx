@@ -7,7 +7,7 @@ const ASKS: Record<string, string> = {
   edit: "Change this file?", read: "Read this file?", move_file: "Move this?", web_fetch: "Open this page?",
   list_files: "Look in this folder?", find_files: "Search this folder?",
   send: "Send this?", see_window: "Look at this app?", open_app: "Open this app?", click: "Click this?",
-  type_text: "Type this?", press_keys: "Press this?", scroll: "Use this app?",
+  type_text: "Type this?", fill_form: "Fill this in?", press_keys: "Press this?", scroll: "Use this app?",
 };
 
 /** One question from the agent. It waits as long as it needs to. */

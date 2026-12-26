@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from datetime import datetime
 from pathlib import Path
 
@@ -12,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
 from agent import Repeats, next_time
-from agent_desktop import DesktopError, Plan, click_sends, parse_keys, sends, spends
+from agent_desktop import Desktop, DesktopError, Plan, boxes_of, click_sends, found_in, holds, parse_keys, runs_code, sends, spends
 from agent_policy import HOME, Context, PathError, check_folder, judge
 from agent_tools import ToolError, find_files, list_files, move_file, trash_file
 from webpages import PageError, check_host
@@ -150,6 +151,88 @@ class Policy(unittest.TestCase):
         self.assertEqual(self.says("click", "full", element=1), "deny")
         fake.result = DesktopError("old number")
         self.assertIsNone(judge(self.ctx, "click", {"element": 1}).clears)
+
+    def test_forms(self):
+        self.ctx.desktop.result = Plan(app="Chrome", summary="Fill in Club details\nTown: Leeds", hwnd=5)
+        for level, want in (("ask", "ask"), ("folder", "ask"), ("full", "allow")):
+            self.assertEqual(self.says("fill_form", level, boxes=[{"element": 1, "text": "Leeds"}]), want, level)
+        self.assertEqual(boxes_of({"boxes": [{"element": 3, "text": "a"}, {"element": 4.0, "text": "b"}]}), [(3, "a"), (4, "b")])
+        for wrong in (None, [], "x", [{"element": 1}], [{"element": 1, "text": ""}], [{"element": 1, "text": "a"}] * 2, [{"element": "one", "text": "a"}],
+                      [{"element": 1, "text": "a" * 5000}], [{"element": n, "text": "a"} for n in range(30)]):
+            with self.assertRaises(DesktopError):
+                boxes_of({"boxes": wrong})
+        self.assertTrue(runs_code("chrome", " Java\nScript:alert(1)"))
+        self.assertFalse(runs_code("chrome", "what is javascript: a guide"))
+        self.assertFalse(runs_code("notepad", "javascript:x"))
+        self.assertTrue(holds("(0100) 200-300", "0100 200 300"))
+        self.assertTrue(holds("Leeds, UK", "leeds"))
+        self.assertFalse(holds("", "Leeds"))
+        self.assertFalse(holds("Leed", "Leeds"))
+        self.assertFalse(holds("abc", "!"))
+
+    def _box(self, label, holding="Saturn", process="chrome"):
+        desk, pressed = Desktop(), []
+        desk._put = lambda args: ("field", holding)
+        desk._label = lambda field: (label, "text box")
+        desk._remember = lambda: ()
+        desk._press = pressed.append
+        desk._after = lambda done, *rest: {"text": done}
+        with mock.patch("agent_desktop._process", lambda hwnd: process):
+            return desk._type({"text": "Saturn", "enter": True})["text"], pressed
+
+    def test_typing_presses_enter_only_in_search_boxes(self):
+        self.assertEqual(self._box("Search Wikipedia")[1], [[0x0D]])
+        for label in ("Message @Sam", "", "Comment", "Post a reply", "Email"):
+            for process in ("chrome", "discord", "notepad"):
+                said, pressed = self._box(label, process=process)
+                self.assertEqual(pressed, [], label)
+                self.assertIn("Enter was not pressed", said)
+
+    def test_a_form_stops_at_the_first_problem(self):
+        desk, typed = Desktop(), []
+        def put(args):
+            typed.append(args["element"])
+            if args["element"] == 3:
+                raise DesktopError("Password boxes are off limits.")
+            return args["element"], "something else" if args["element"] == 2 else args["text"]
+        desk._put, desk._label = put, lambda field: (f"Box {field}", "text box")
+        boxes = lambda *n: {"boxes": [{"element": i, "text": f"text {i}"} for i in n]}
+        said = desk._fill(boxes(1, 4))["text"]
+        self.assertIn("text 4", said)
+        self.assertNotIn("Stopped", said)
+        for bad in (2, 3):
+            typed.clear()
+            said = desk._fill(boxes(1, bad, 5))["text"]
+            self.assertEqual(typed, [1, bad])
+            self.assertIn("Stopped at", said)
+            self.assertIn("Not filled in yet: [5]", said)
+
+    def test_made_up_addresses_come_to_an_end(self):
+        self.ctx.known_urls.add("https://shop.example/known")
+        go = lambda url: self.says("web_fetch", "full", url=url)
+        for page in ("a", "b", "c", "a", "known", "", "find?q=lamp"):
+            self.assertEqual(go(f"https://shop.example/{page}"), "allow", page)
+        self.assertEqual(go("https://shop.example/d"), "deny")
+        self.assertEqual(go("https://shop.example/a"), "allow")
+        self.assertEqual(go("https://other.example/d"), "allow")
+        for address, want in (("shop.example/e", "deny"), ("view-source:https://shop.example/a", "allow"), ("shop.example/known", "allow"),
+                              ("lamp warranty", "allow"), ("https://shop.example/find?q=warranty", "allow"), ("", "allow")):
+            self.ctx.desktop.result = Plan(app="Chrome", summary="Type", hwnd=5, address=address)
+            self.assertEqual(self.says("type_text", "full", text=address), want, address)
+
+    def test_a_reminder_after_many_steps(self):
+        desk, said = Desktop(), []
+        for desk.steps in range(1, 21):
+            said.append(bool(desk._reminder()))
+        self.assertEqual([n for n, yes in enumerate(said, 1) if yes], [10, 15, 20])
+
+    def test_finding_words_in_a_page(self):
+        page = "Moons\nSaturn has 293 confirmed moons.\n\nRings\nThe rings are thin."
+        self.assertIn("293 confirmed moons. / Rings", found_in(page, "confirmed MOONS"))
+        self.assertIn("293", found_in(page, "moons confirmed"))
+        self.assertEqual(found_in(page, "population"), "")
+        self.assertIn("[12 more places]", found_in("moon\n" * 20, "moon"))
+        self.assertIn("needle", found_in("x" * 3000 + " needle " + "y" * 3000, "needle"))
 
     def test_what_counts_as_sending(self):
         enter = parse_keys("enter")

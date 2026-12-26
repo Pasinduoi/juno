@@ -81,7 +81,7 @@ export default function (pi: ExtensionAPI) {
   tool("see_window", "See an app window: its text and numbered controls. Without a window, shows the current one or lists all open windows.",
     Type.Object({
       window: Type.Optional(Type.String({ description: "App name or part of the title" })),
-      find: Type.Optional(Type.String({ description: "Show only lines that contain this text" })),
+      find: Type.Optional(Type.String({ description: "Show only lines that contain this text. On a web page it searches the whole page, not just the visible part" })),
       picture: Type.Optional(Type.Boolean({ description: "Also attach a picture. Slow, so only when the text isn't enough" })),
     }));
   tool("click", "Click a numbered control in the current window, or a spot in its last picture.",
@@ -91,11 +91,16 @@ export default function (pi: ExtensionAPI) {
       y: element("0 to 1000 down the picture"),
       how: Type.Optional(Type.String({ description: "left (default), right or double" })),
     }));
-  tool("type_text", "Type into a text box of the current window. This never sends it.",
+  tool("type_text", "Type into a text box of the current window. This never sends a message.",
     Type.Object({
       text: Type.String(),
       element: element("Number of the text box; default is the selected one"),
       replace: Type.Optional(Type.Boolean({ description: "Clear the box first" })),
+      enter: Type.Optional(Type.Boolean({ description: "Press enter afterwards. Only for search and address boxes" })),
+    }));
+  tool("fill_form", "Fill in several boxes of a form in one step, replacing what is in them. Shows what each box contains afterwards. Never saves or sends the form.",
+    Type.Object({
+      boxes: Type.Array(Type.Object({ element: Type.Number({ description: "Number of the box" }), text: Type.String() })),
     }));
   tool("press_keys", "Press one key or shortcut in the current window, such as enter, esc, tab or ctrl+k.",
     Type.Object({ keys: Type.String(), times: Type.Optional(Type.Number()) }));

@@ -111,6 +111,8 @@ def check_fact(text: str, data: dict) -> None:
 def did(tool: str, args: dict) -> dict:
     """The agent's own choices in a step, for a skill. Never what a window or page showed."""
     keep = {k: str(args[k])[:200] for k in ("command", "path", "from", "to", "name", "window", "keys", "direction", "scene") if args.get(k)}
+    if tool == "fill_form" and isinstance(args.get("boxes"), list):
+        return {"text": "\n".join(str(b.get("text", "")) for b in args["boxes"] if isinstance(b, dict))[:2000]}
     return keep | ({"text": str(args["text"])[:2000]} if tool == "type_text" and args.get("text") else {})
 
 

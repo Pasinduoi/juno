@@ -69,6 +69,7 @@ class Context:
     desktop: Desktop = field(default_factory=Desktop)
     cleared: tuple | None = None  # the app action that was last let through
     reminders: object = None
+    guesses: dict[str, set[str]] = field(default_factory=dict)  # addresses it made up, for each site
 
 
 @dataclass
@@ -175,6 +176,27 @@ def _homepage(url: str) -> bool:
             and not parts.username and host.count(".") <= 2 and len(host) <= 40)
 
 
+_GUESSES = 3
+
+
+def _guessing(ctx: Context, address: str) -> str:
+    """The refusal, once it has made up several addresses on one site. It would go on for minutes.
+    Searches, home pages and addresses from the user, a search or a page don't count."""
+    url = re.sub(r"^view-source:", "", address.strip(), flags=re.I)
+    if not re.match(r"(https?://)?[\w-]+(\.[\w-]+)+(:\d+)?/\S*$", url, re.I):
+        return ""
+    url = (url if "://" in url else f"https://{url}").rstrip("/")
+    known = {u.partition("://")[2] for u in ctx.known_urls}
+    if urlsplit(url).query or _homepage(url) or url.partition("://")[2] in known:
+        return ""
+    made_up = ctx.guesses.setdefault(urlsplit(url).netloc.lower(), set())
+    if url not in made_up and len(made_up) >= _GUESSES:
+        return ("You have tried several made-up addresses on this site, so what you are looking for isn't there. Don't look further on it. "
+                "Answer the user now: say what you found, and that the site doesn't give the rest.")
+    made_up.add(url)
+    return ""
+
+
 def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
     base = ctx.folders[0]
     if tool in ("read", "list_files", "find_files"):
@@ -223,6 +245,9 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
         url = str(args.get("url", "")).strip()
         if urlsplit(url).scheme not in ("http", "https") or not urlsplit(url).hostname:
             return Verdict("deny", "Only http and https addresses work.")
+        guessing = _guessing(ctx, url)
+        if guessing:
+            return Verdict("deny", guessing)
         looks = f"\nLooking for: {args['find']}"[:200] if args.get("find") else f"\nPart {args['part']}" if args.get("part") else ""
         # A made-up address can carry private text out, so only known ones are automatic.
         if ctx.level == "full" or url.rstrip("/") in ctx.known_urls or _homepage(url):
@@ -273,6 +298,8 @@ def _judge_app(ctx: Context, tool: str, args: dict) -> Verdict:
     verdict = Verdict("allow", "", plan.summary, clears=plan.key)
     if plan.blocked:
         verdict.decision, verdict.reason = "deny", plan.blocked
+    elif plan.address and (guessing := _guessing(ctx, plan.address)):
+        verdict.decision, verdict.reason = "deny", guessing
     elif plan.spends:
         verdict.decision, verdict.reason = "ask", "This could cost money. Check what it is and how much."
     elif plan.sends and ctx.level != "full":
