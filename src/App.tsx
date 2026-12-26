@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatInput } from "./components/ChatInput";
 import { ChatMessage } from "./components/ChatMessage";
@@ -105,7 +106,9 @@ export default function App() {
   const voice = useVoice((text) => {
     spokenRef.current = true;
     setInput((prev) => (prev.trim() ? `${prev.trimEnd()} ${text}` : text));
-  });
+  }, view === "voice" && !still);
+  const openVoice = voice.open;
+  useEffect(() => (health?.voice ? openVoice() : undefined), [health?.voice, openVoice]);
   const { state: voiceState, cancel: cancelVoice, talk, converse } = voice;
   const talking = talk.phase !== "off";
   const { state: agent, run, refresh: refreshAgent } = useAgent(view === "voice" ? talk.run || null : openRun, view !== "chat", still);
@@ -120,10 +123,14 @@ export default function App() {
   }, [questions]);
 
   useEffect(() => {
-    // Each mic belongs to its own page, so none stays on out of sight.
-    if (view !== "chat" && (voiceState === "starting" || voiceState === "listening")) cancelVoice();
-    if (view !== "voice" && talking) void converse("end");
-  }, [view, voiceState, cancelVoice, talking, converse]);
+    // The chat's mic belongs to the chat, so it never stays on out of sight.
+    if (view !== "chat" && !talking && (voiceState === "starting" || voiceState === "listening")) cancelVoice();
+  }, [view, voiceState, cancelVoice, talking]);
+
+  // A conversation goes on in other tabs and apps. Then a small Juno on top shows that the mic is on.
+  const reminding = agent?.reminders.some((r) => r.rang) ?? false;
+  const showOrb = reminding || (talking && (still || view !== "voice"));
+  useEffect(() => { if (isTauri()) void invoke("show_orb", { show: showOrb }).catch(() => {}); }, [showOrb]);
   const changeInput = (text: string) => {
     if (!text.trim()) spokenRef.current = false;
     setInput(text);
@@ -598,7 +605,7 @@ export default function App() {
         )}
 
         {view === "voice" ? (
-          <VoiceView talk={talk} level={voice.level} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
+          <VoiceView talk={talk} level={voice.level} mood={voice.mood} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
         ) : view === "agent" ? (
           <AgentView state={agent} run={run} openRun={openRun} onOpen={setOpenRun} refresh={refreshAgent} />
         ) : (

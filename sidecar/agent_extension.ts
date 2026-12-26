@@ -95,6 +95,22 @@ export default function (pi: ExtensionAPI) {
     }));
   tool("press_keys", "Press one key or shortcut in the current window, such as enter, esc, tab or ctrl+k.",
     Type.Object({ keys: Type.String(), times: Type.Optional(Type.Number()) }));
+  tool("see_screen", "See a picture of the user's whole screen. For 'look at this' or 'what's on my screen'.", Type.Object({}));
+  tool("remind", "Remind the user out loud later, or set a timer. Without text it lists the reminders.",
+    Type.Object({
+      text: Type.Optional(Type.String({ description: "What to say then, such as: call mum" })),
+      minutes: Type.Optional(Type.Number({ description: "Minutes from now; use this for 'in 20 minutes'" })),
+      at: Type.Optional(Type.String({ description: "Or a time: HH:MM, or YYYY-MM-DD HH:MM" })),
+      remove: Type.Optional(Type.String({ description: "Id of a reminder to remove" })),
+    }));
+  tool("lights", "See or change the Philips Hue lights at home. With only a name or nothing, lists rooms and lights.",
+    Type.Object({
+      name: Type.Optional(Type.String({ description: "Room or light; leave out for all" })),
+      on: Type.Optional(Type.Boolean()),
+      brightness: Type.Optional(Type.Number({ description: "0 to 100" })),
+      colour: Type.Optional(Type.String({ description: "A colour, 'warm white', 'daylight' or a hex code" })),
+      scene: Type.Optional(Type.String({ description: "Name of a Hue scene" })),
+    }));
   tool("scroll", "Scroll the current window.",
     Type.Object({ direction: Type.String({ description: "up or down" }), element: element("Scroll the part with this control") }));
 }

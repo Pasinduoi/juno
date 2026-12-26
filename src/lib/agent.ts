@@ -35,10 +35,12 @@ export interface Schedule {
   at?: number; every?: number; time?: string; day?: number; next?: number | null; last_run?: string;
 }
 
+export interface Reminder { id: string; text: string; at: number; rang: boolean }
+
 export interface AgentState {
   rev: number; installed: boolean; usable: boolean;
   settings: { folders: string[]; level: Level };
-  schedules: Schedule[]; runs: RunSummary[];
+  schedules: Schedule[]; runs: RunSummary[]; reminders: Reminder[];
 }
 
 export const LEVELS: Record<Level, { name: string; about: string }> = {

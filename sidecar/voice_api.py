@@ -20,19 +20,20 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from agent import manager
+from hotkeys import Hotkeys, parse
 from llama_server import kill_with_parent
-from voice_talk import Talk
+from voice_talk import Talk, summary
 
 VOICE = Path.home() / ".juno" / "voice"
 COMMAND = [str(VOICE / "env" / "Scripts" / "python.exe"), str(VOICE / "voice.py"), "--serve", "--threads", "6"]
 UNUSED_SECONDS = 10 * 60
 _KEEP_ALIVE = 3  # seconds; also how soon a closed window is noticed
 
-_SUPERTONIC = [f"{kind}{n}" for kind in "FM" for n in range(1, 6)]  # these can laugh, sigh and breathe
-_KOKORO = ["bf_emma"]
+_VOICES = [f"{kind}{n}" for kind in "FM" for n in range(1, 6)]
+LONG_TASK = 60  # seconds of work after which the end of a task is worth saying out loud
 
 router = APIRouter(prefix="/voice")
 
@@ -40,14 +41,22 @@ router = APIRouter(prefix="/voice")
 class Settings(BaseModel):
     voice: str = "F4"
     speed: float = Field(1.05, ge=0.8, le=1.4)
-    sounds: bool = True  # now and then a laugh, a sigh or a breath
+    flow: bool = False  # free flow: the mic stays open while Juno works and talks, so you can talk over it
+    updates: bool = True  # says so when a long task ends
+    talk_key: str = "ctrl+alt+j"
+    stop_key: str = "ctrl+alt+k"
+
+    @field_validator("talk_key", "stop_key")
+    @classmethod
+    def _key(cls, keys: str) -> str:
+        parse(keys)
+        return keys.lower()
 
 
 def voices() -> list[str]:
     """The voices that are on this PC."""
     models = VOICE / "models"
-    return [v for v in _SUPERTONIC if (models / "supertonic" / "voice_styles" / f"{v}.json").is_file()] + (
-        _KOKORO if (models / "kokoro" / "kokoro-v1.0.onnx").is_file() else [])
+    return [v for v in _VOICES if (models / "supertonic" / "voice_styles" / f"{v}.json").is_file()]
 
 
 def load_settings() -> Settings:
@@ -62,9 +71,8 @@ def load_settings() -> Settings:
 
 
 def sounds() -> bool:
-    """Whether the agent may write laughs and sighs in a spoken conversation."""
-    settings = load_settings()
-    return settings.sounds and settings.voice in _SUPERTONIC
+    """Whether the agent may write laughs and sighs: these voices can make them."""
+    return bool(voices())
 
 
 class Order(BaseModel):
@@ -171,24 +179,74 @@ class VoiceProcess:
 
 
 voice = VoiceProcess()
-talk = voice.talk = Talk(voice.order, manager, voice.show)
-manager.listener = talk.on_agent
+talk = voice.talk = Talk(voice.order, manager, voice.show, lambda: load_settings().flow)
+hotkeys = Hotkeys()
+
+
+def _on_agent(run: str, kind: str, text: str = "") -> None:
+    mine = run == talk.run and talk.phase != "off"
+    talk.on_agent(run, kind, text)
+    if mine or kind not in ("done", "ask") or not installed() or not load_settings().updates:
+        return
+    data = manager.runs[run].data if run in manager.runs else {}
+    if kind == "ask":
+        talk.announce("A task needs your OK. It's on the screen.")
+    elif (data.get("finished") or 0) - (data.get("started") or 0) >= LONG_TASK and (words := summary(data)):
+        talk.announce(words)
+
+
+def _on_reminder(item: dict, late: bool) -> None:
+    if installed():
+        talk.announce(f"{'This reminder is late, because Juno was closed' if late else 'Reminder'}: {item['text']}.")
+
+
+def _talk_key() -> None:
+    if not installed():
+        return
+    try:
+        if talk.phase == "off" and not manager.state()["usable"]:
+            talk.announce("One moment, the model is still loading.")
+        else:
+            talk.tap()
+    except OSError:
+        talk.end()
+
+
+def use_hotkeys() -> None:
+    settings = load_settings()
+    hotkeys.use({"talk_key": (settings.talk_key, _talk_key), "stop_key": (settings.stop_key, talk.halt)})
+
+
+manager.listener = _on_agent
 manager.voice_sounds = sounds
+manager.reminders.tell = _on_reminder
 
 
 @router.get("/settings")
 def get_settings() -> dict:
-    return {**load_settings().model_dump(), "voices": voices(), "with_sounds": _SUPERTONIC}
+    return {**load_settings().model_dump(), "voices": voices(), "keys_taken": hotkeys.refused}
 
 
 @router.put("/settings")
-def put_settings(body: Settings) -> dict:
-    if body.voice not in voices():
+def put_settings(body: dict) -> dict:
+    """Only what changes needs to be sent."""
+    old = load_settings()
+    try:
+        settings = Settings.model_validate({**old.model_dump(), **body})
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc
+    if settings.voice not in voices():
         raise HTTPException(400, "That voice isn't on this PC.")
+    if settings.talk_key and settings.talk_key == settings.stop_key:
+        raise HTTPException(400, "Choose two different keys.")
     new = VOICE / "settings.json.new"
-    new.write_text(body.model_dump_json(), "utf-8")
+    new.write_text(settings.model_dump_json(), "utf-8")
     new.replace(VOICE / "settings.json")
     voice.settings_changed()
+    if (settings.talk_key, settings.stop_key) != (old.talk_key, old.stop_key):
+        use_hotkeys()
+    if settings.flow != old.flow:
+        talk.flow_changed()
     return get_settings()
 
 
@@ -196,6 +254,10 @@ def put_settings(body: Settings) -> dict:
 def order(body: Order) -> dict:
     if not installed():
         raise HTTPException(503, "Voice isn't installed.")
+    if talk.phase != "off":  # one mic and one voice: the chat waits or takes over
+        if body.do != "start":
+            return {"ok": True}
+        talk.end()
     try:
         # Only a new action starts the program, not the tail of one it already dropped.
         voice.order(body.model_dump(exclude_defaults=True), start=body.do in ("start", "say"))

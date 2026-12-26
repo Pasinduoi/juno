@@ -85,18 +85,35 @@ class VoiceTest(unittest.TestCase):
             self.wait("got")
             self.assertEqual([e for e in self.heard if e["event"] == "got"][0], {"event": "got", "do": "set", "voice": "F4", "speed": 1.05})
             self.heard.clear()
-            voice_api.put_settings(voice_api.Settings(voice="F1", speed=1.2, sounds=False))
+            voice_api.put_settings({"voice": "F1", "speed": 1.2})
+            voice_api.put_settings({"flow": True})
             end = time.monotonic() + 5
             while not any(e.get("voice") == "F1" for e in self.heard) and time.monotonic() < end:
                 time.sleep(0.02)
             self.assertIn({"event": "got", "do": "set", "voice": "F1", "speed": 1.2}, self.heard)
-            with self.assertRaises(voice_api.HTTPException):
-                voice_api.put_settings(voice_api.Settings(voice="M9"))
+            for wrong in ({"voice": "M9"}, {"speed": 9}, {"talk_key": "j"}, {"talk_key": "ctrl+alt+k"}):
+                with self.assertRaises(voice_api.HTTPException):
+                    voice_api.put_settings(wrong)
         finally:
             voice_api.voice = whole
-        self.assertEqual((voice_api.load_settings().voice, voice_api.sounds()), ("F1", False))
+        saved = voice_api.load_settings()
+        self.assertEqual((saved.voice, saved.speed, saved.flow, saved.talk_key), ("F1", 1.2, True, "ctrl+alt+j"))
         (voice_api.VOICE / "settings.json").write_text("broken")
         self.assertEqual(voice_api.load_settings().voice, "F4")
+
+    def test_a_long_task_that_ends_is_said_out_loud(self):
+        said, manager, talk = [], voice_api.manager, voice_api.talk
+        whole = talk.announce, voice_api.installed
+        talk.announce, voice_api.installed = said.append, lambda: True
+        try:
+            for name, seconds, status in (("long", 90, "done"), ("short", 5, "done"), ("stopped", 90, "stopped")):
+                manager.runs[name] = agent.Run(manager, {"id": name, "started": 100, "finished": 100 + seconds, "status": status, "result": "Saved it."})
+                voice_api._on_agent(name, "done")
+            voice_api._on_reminder({"text": "tea"}, False)
+            self.assertEqual(said, ["Your task is finished. Saved it.", "Reminder: tea."])
+        finally:
+            talk.announce, voice_api.installed = whole
+            manager.runs.clear()
 
     def test_the_voice_page_can_start_a_conversation(self):
         whole, manager = voice_api.voice, voice_api.manager

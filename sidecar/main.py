@@ -145,6 +145,7 @@ def _load_model_sync() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     agent_manager.start()
+    voice_api.use_hotkeys()
     if MODEL_PATH:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _load_model_sync)

@@ -2,6 +2,9 @@
 
 It runs here and not in the window, so it carries on while the agent has other apps in front.
 Every conversation is one agent task, and shows up in the Agent tab like any other.
+
+With free flow on, the mic also stays open while Juno works or talks ("guard"), so you can
+talk over it. With free flow off, the mic is only ever open on your turn.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ WAIT = 30  # seconds to wait for the first word
 PAUSE = 1.2  # seconds of quiet that end your turn
 QUIET_ENDS = 2  # this many times without a word, and the mic goes off
 _GOODBYES = {"goodbye", "bye", "bye bye", "goodbye juno", "bye juno", "stop listening", "end conversation", "end the conversation"}
+_HUSH = {"stop", "juno stop", "stop juno", "stop talking", "be quiet", "quiet", "shut up", "okay stop", "ok stop", "stop it", "stop stop"}
 _YES = re.compile(r"(oh |um |uh |well )?(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|send it|delete it|confirm|correct)\b")
 _NOT_YES = re.compile(r"\b(no|nope|not|dont|wait|stop|cancel|but|actually|instead|change|except|only|never|hold|different|wrong)\b")
 
@@ -24,10 +28,27 @@ def means_yes(text: str) -> bool:
     return bool(_YES.match(words)) and not _NOT_YES.search(words)
 
 
+def summary(data: dict) -> str:
+    """What to say about a task that ended while nobody was talking with it, if anything."""
+    if data.get("status") not in ("done", "failed"):
+        return ""
+    if data["status"] == "failed":
+        return "A task didn't work out. It's in the Agent tab."
+    text = re.sub(r"```.*?(```|$)|[*_`#>|]", " ", data.get("result") or "", flags=re.S)
+    text = re.sub(r"\s+", " ", text).strip()
+    short = ""
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if short and len(short) + len(sentence) > 200:
+            break
+        short = f"{short} {sentence}".strip()
+    return f"Your task is finished. {short[:300]}".strip()
+
+
 class Talk:
     """Phases: off, starting, listening, writing (speech to text), working, speaking."""
 
-    def __init__(self, order: Callable[..., None], manager, tell: Callable[[dict], None]) -> None:
+    def __init__(self, order: Callable[..., None], manager, tell: Callable[[dict], None],
+                 flow: Callable[[], bool] = lambda: False) -> None:
         self._order, self._manager, self._tell_window = order, manager, tell
         self._lock = threading.RLock()
         self.phase, self.run, self.heard, self.note = "off", "", "", ""
@@ -39,6 +60,13 @@ class Talk:
         self._question = ""  # the step that waits for a spoken yes or no
         self._quiet = 0
         self._skip_idle = False
+        self._flow = flow
+        self._hearing = False  # free flow: you are talking over it, or it seems so
+        self._writing = False  # the agent is in the middle of a sentence
+        self._mute_rest = False  # ...that you talked over, so it isn't read
+        self._asked = False  # the mic was opened for the answer to its question
+        self._news: list[str] = []  # waits for a moment when nobody is talking
+        self._chat_voice = False  # the chat is using the voice program
 
     def state(self) -> dict:
         return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note}
@@ -53,11 +81,19 @@ class Talk:
         """The big mic: starts, finishes what is being said, or interrupts Juno to say something."""
         with self._lock:
             if self.phase == "listening":
-                self._order({"do": "stop"})
+                if not self._hearing:
+                    self._order({"do": "stop"})
+            elif self.phase == "off" and self._chat_voice:
+                self._order({"do": "cancel"})
+                self._chat_voice = False
+                self._start_turn()
             elif self.phase not in ("starting", "writing"):
-                self._quiet, self.note = 0, ""
-                self._muted = True
-                self._listen()
+                self._start_turn()
+
+    def _start_turn(self) -> None:
+        self._quiet, self.note = 0, ""
+        self._muted = True
+        self._listen()
 
     def stop(self) -> None:
         """Stops the task and the reading, then listens again."""
@@ -81,9 +117,44 @@ class Talk:
             if self.phase == "off":
                 return
             self._reading, self._next, self._skip_idle, self.note = "", "", False, note
+            self._hearing = False
             self._show("off")
             for do in ("cancel", "hush", "say_end"):
                 self._order({"do": do}, start=False)
+            self._manager.drop_prepared()
+            self._tell_news()
+
+    def halt(self) -> None:
+        """The stop key: silence, mic off, and the task of this conversation stops too."""
+        with self._lock:
+            live, self._news = self._live, []
+            if self.phase == "off":
+                self._order({"do": "hush"}, start=False)
+                self._order({"do": "say_end"}, start=False)
+            else:
+                self.end()
+            if live:
+                self._manager.stop(self.run)
+
+    def flow_changed(self) -> None:
+        """The switch was used in the middle of a conversation."""
+        with self._lock:
+            if self.phase in ("working", "speaking"):
+                self._guard()
+                if not self._flow():
+                    self._order({"do": "guard_off"}, start=False)
+
+    def announce(self, text: str) -> None:
+        """Says something that isn't part of a conversation, once nobody is talking."""
+        with self._lock:
+            self._news.append(text)
+            self._tell_news()
+
+    def _tell_news(self) -> None:
+        if self._news and self.phase == "off" and not self._chat_voice:
+            text, self._news = "\n".join(self._news), []
+            self._order({"do": "say", "text": text + "\n"})
+            self._order({"do": "say_end"})
 
     def fresh(self) -> None:
         """Forgets the conversation, so the next words start a new one."""
@@ -94,6 +165,8 @@ class Talk:
                 self._listen()
             else:
                 self._show()
+                if self.phase != "off":
+                    self._manager.prepare("")
 
     # ── what the voice program reports ────────────────────────────────
 
@@ -101,8 +174,15 @@ class Talk:
         """True when the event belongs to the conversation and not to the chat's own mic."""
         with self._lock:
             kind = event.get("event")
-            if self.phase == "off" or kind in ("level", "ready"):
+            if kind in ("level", "ready", "mood"):
                 return False
+            if self.phase == "off":
+                if kind in ("listening", "transcribing", "speaking"):
+                    self._chat_voice = True
+                elif kind == "idle":
+                    self._chat_voice = False
+                    self._tell_news()
+                return kind in ("hearing", "resume", "said")
             if kind == "listening":
                 self._show("listening")
             elif kind == "transcribing":
@@ -110,6 +190,15 @@ class Talk:
             elif kind == "speaking":
                 if self._reading:
                     self._show("speaking")
+            elif kind == "hearing":
+                self._hearing = True
+                self._show("listening")
+            elif kind == "resume":
+                self._hearing = False
+                self._after_nothing()
+            elif kind == "said":
+                self._hearing = False
+                self._talked_over(event.get("text", ""), event.get("over", ""))
             elif kind == "text":
                 self._skip_idle = True
                 self._say_to_agent(event.get("text", ""))
@@ -119,14 +208,54 @@ class Talk:
                 self._on_idle()
             return True
 
+    def _after_nothing(self) -> None:
+        """It sounded as if you were talking, but you weren't: go on where it was."""
+        if self._reading:
+            self._show("speaking")
+        elif self._live:
+            self._show("working")
+        else:
+            self._next_turn()
+
+    def _talked_over(self, text: str, over: str) -> None:
+        if self._reading:  # the voice program is already quiet; its "idle" comes next
+            self._reading, self._next = "ending", ""
+            self._order({"do": "hush"})
+            self._order({"do": "say_end"})
+        if re.sub(r"[^a-z ]", "", text.lower()).strip() in _HUSH:
+            self.heard = text
+            self._show("working")
+            if self._live:
+                self._muted = True
+                self._manager.stop(self.run)
+            elif not self._reading:
+                self._listen()
+            return
+        self._say_to_agent(text, over)
+
+    def _next_turn(self) -> None:
+        """Juno has finished: first any news, then it's your turn."""
+        if self._news:
+            text, self._news, self._muted = "\n".join(self._news), [], False
+            self._show("working")
+            self._say(text + "\n")
+            self._say_end()
+        else:
+            self._listen()
+
     def _on_idle(self) -> None:
         if self._skip_idle:  # the end of the recording that just became text
             self._skip_idle = False
+        elif self._hearing:  # the reading ended just as you began to talk
+            self._reading = ""
         elif self.phase in ("listening", "writing"):  # nobody said anything
             self._quiet += 1
             if self._live and not self._question:
                 self._muted = False
                 self._show("working")
+                self._guard()
+            elif self._news:
+                self._next_turn()
             elif self._quiet >= QUIET_ENDS:
                 self.end("I turned the mic off because it was quiet. Press it to go on.")
             else:
@@ -141,30 +270,45 @@ class Talk:
                     self._say_end()
             elif self._live and not self._question:
                 self._show("working")
-            else:
+            elif self._question:
                 self._listen()
+            else:
+                self._next_turn()
 
     def _listen(self) -> None:
+        if self._hearing:  # you are already talking
+            return
         if self._reading == "open":
             self._order({"do": "say_end"})
         self._reading, self._next, self._skip_idle = "", "", False
+        self._asked = bool(self._question)
         self._show("starting")
         self._order({"do": "start", "wait": WAIT, "pause": PAUSE, "answer": True})  # also ends any reading
+        if not self._live:
+            self._manager.prepare(self.run)  # gets ready while you talk
 
-    def _say_to_agent(self, text: str) -> None:
-        self.heard, self.note, self._quiet, self._muted = text, "", 0, False
+    def _guard(self) -> None:
+        """Free flow only: keeps an ear open. Never while it asks for a yes, which it could hear from itself."""
+        if self._flow() and not self._question:
+            self._order({"do": "guard", "pause": PAUSE})
+
+    def _say_to_agent(self, text: str, over: str = "") -> None:
+        self.heard, self.note, self._quiet = text, "", 0
+        self._muted = self._mute_rest = self._writing
         if self._question:
             question, self._question = self._question, ""
-            yes = means_yes(text)
+            self._muted = False
+            yes = self._asked and means_yes(text)  # not something said before the question was heard
             self._manager.decide(question, "allow" if yes else "deny", "" if yes else text)
             self._show("working")
+            self._guard()
             return
         if re.sub(r"[^a-z ]", "", text.lower()).strip() in _GOODBYES:
             self.end()
             return
         try:
             if self.run in self._manager.runs:
-                self._manager.reply(self.run, text)
+                self._manager.reply(self.run, text, over)
             else:
                 self.run = self._manager.add(text, voice=True)["id"]
             self._live = True
@@ -174,6 +318,7 @@ class Talk:
                 self.end(self.note)
                 return
         self._show("working")
+        self._guard()
 
     # ── what the agent reports ────────────────────────────────────────
 
@@ -181,20 +326,30 @@ class Talk:
         with self._lock:
             if run != self.run:
                 return
+            if kind in ("text", "text_end", "done"):
+                self._writing = kind == "text"
             if kind == "done":
                 self._live, self._question = False, ""
             elif kind == "ask":
                 approval, _, question = text.partition("\n")
+                self._asked = False
                 self._question = approval if question else ""  # the rest is only answered on the screen
                 text = question or "I need your OK on the screen."
+                if self._question and self._flow() and not self._hearing:
+                    self._order({"do": "guard_off"}, start=False)
             elif kind == "answered" and self._question:  # with the buttons
                 self._question = ""
                 if self.phase in ("starting", "listening"):
                     self._skip_idle, self._muted = True, False
                     self._order({"do": "cancel"})
                     self._show("working")
-            if self.phase not in ("working", "speaking"):
+                    self._guard()
+            if self.phase not in ("working", "speaking") and not self._hearing:
                 return
+            if self._mute_rest and kind == "text":
+                return
+            if self._mute_rest:
+                self._muted = self._mute_rest = False
             if kind == "text":
                 self._say(text)
             elif kind == "text_end":
@@ -208,8 +363,8 @@ class Talk:
                     self.note = text
                     self._say(text)
                 self._say_end()
-                if not self._reading:
-                    self._listen()
+                if not self._reading and not self._hearing:
+                    self._next_turn()
 
     def _say(self, words: str) -> None:
         if self._muted:

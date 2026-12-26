@@ -34,7 +34,7 @@ def memory():
 events = queue.Queue()
 seen = []
 def on_event(name, value):
-    if name != "level":
+    if name not in ("level", "mood"):
         seen.append((name, value, time.monotonic()))
         events.put(name)
 
@@ -140,6 +140,67 @@ check("a streamed answer is read aloud", names() == ["speaking", "idle"], f"firs
 reset(); voice.say("This is a long sentence that goes on for quite a while, so there is time to interrupt it. And another."); wait("speaking")
 time.sleep(.4); t = time.monotonic(); voice.hush(); wait("idle", 5); d = time.monotonic() - t
 check("hush goes quiet within 0.2s", d < .2, f"{d:.2f}s")
+
+# ---- talking over it, in a made-up room where the mic hears the speakers ----
+class Room:
+    """Speakers and a mic: Juno arrives late, with echoes and as loud as you are."""
+    loud, late = .8, .06
+    def __init__(self, rate=0):
+        self.rate, self.until, self.last = rate, 0, np.zeros(400, np.float32)
+    start = stop = lambda self: None
+    air = np.zeros(0, np.float32)
+    def write(self, audio):
+        audio = audio.ravel(); n = len(audio) * v.RATE // self.rate; now = time.monotonic()
+        heard = v._for_ears(np.concatenate([self.last, audio, np.zeros(1)]), self.rate)   # its edges are cut off
+        self.last = np.concatenate([self.last, audio])[-400:]; edge = 200 * v.RATE / self.rate
+        heard = np.interp(edge + np.arange(n), np.arange(len(heard)), heard).astype(np.float32)
+        if self.until < now:             # speakers start once their buffer has filled
+            self.until = now + v.AHEAD; Room.air = np.concatenate([Room.air, np.zeros(int(v.AHEAD * v.RATE), np.float32)])
+        Room.air = np.concatenate([Room.air, heard])
+        self.until += len(audio) / self.rate
+        time.sleep(max(0, self.until - now - v.AHEAD))
+    def abort(self): Room.air, self.until = Room.air[:0], 0
+    @staticmethod
+    def mic(you, at, secs):
+        """What the mic hears for some seconds, with you talking from `at` on."""
+        dice = np.random.default_rng(3); size = int(.2 * v.RATE)
+        echo = dice.normal(0, 1, size) * np.exp(-np.arange(size) / (.03 * v.RATE)) * .12; echo[0] = 1
+        Room.air = np.zeros(int(Room.late * v.RATE), np.float32); before = np.zeros(size - 1); begun = time.monotonic()
+        for i in range(0, int(secs * v.RATE), 1024):
+            time.sleep(max(0, begun + (i + 1024) / v.RATE - time.monotonic()))
+            now, Room.air = Room.air[:1024], Room.air[1024:]
+            now = np.concatenate([before, np.pad(now, (0, 1024 - len(now)))]); before = now[-(size - 1):]
+            block = np.convolve(now, echo, "valid") * Room.loud + dice.normal(0, .001, 1024)
+            j = i - int(at * v.RATE)
+            if -1024 < j < len(you):
+                part = you[max(0, j):j + 1024]; block[max(0, -j):max(0, -j) + len(part)] += part
+            yield block.astype(np.float32)
+
+def clip(words, who):
+    audio, rate = voice._load_mouth().create(words, who, 1.0, True); n = int(len(audio) * v.RATE / rate)
+    return np.interp(np.linspace(0, len(audio), n, endpoint=False), np.arange(len(audio)), audio).astype(np.float32)
+STORY = ("The lighthouse keeper climbed the stairs every evening before sunset. He lit the lamp, checked the glass, and wrote the time in his book. "
+         "One night a small boat came out of the fog, and nobody was on board. He tied it up, went back inside, and never spoke of it again.")
+quiet_speakers, v._Silence = v._Silence, Room
+voice.guard_pause = 1.2
+none = np.zeros(0, np.float32)
+reset(); voice.guard(Room.mic(none, 0, 40)); t = time.monotonic(); voice.say(STORY); wait("idle", 30); d = time.monotonic() - t
+stutters = names().count("hearing"); voice.unguard()
+check("it doesn't interrupt itself through the speakers", stutters <= 1 and "said" not in names(), f"{stutters} false alarms in {d:.0f}s")
+for level, loud in (("as loud as Juno", 1), ("quieter than Juno", .5)):
+    you = clip("Wait, tell me about the weather in London instead.", "M1") * loud
+    reset(); voice.guard(Room.mic(you, 5, 40)); t = time.monotonic(); voice.say(STORY); ok = wait("said", 15); wait("idle", 3); voice.unguard()
+    first = next((x[2] - t for x in seen if x[0] == "hearing" and x[2] - t > 4.6), 99); got = next((x[1] for x in seen if x[0] == "said"), {"text": "", "over": ""})
+    check(f"talking over it works, {level}", ok and "weather" in got["text"].lower() and "london" in got["text"].lower() and first < 7, f"paused {first - 5:.1f}s after you began: {got}, {names()}")
+def slow_mic():                            # a mic that takes a while to open must not confuse it
+    time.sleep(.5); yield from Room.mic(none, 0, 40)
+voice._echo = v._Echo(); reset(); voice.guard(slow_mic()); voice.say(STORY); wait("idle", 30); voice.unguard()
+check("it waits for a mic that opens slowly", names().count("hearing") <= 1 and "said" not in names(), str(names()))
+you = clip("Mhm.", "M1")
+reset(); voice.guard(Room.mic(you, 4, 40)); voice.say(STORY); wait("idle", 30); voice.unguard()
+check("a short 'mhm' doesn't stop it", "said" not in names(), str(names()))
+v._Silence = quiet_speakers
+
 def heard(words):
     audio, rate = voice._create(words)
     n = int(len(audio) * v.RATE / rate)
@@ -175,9 +236,12 @@ def until(event, secs=30):
     end = time.monotonic() + secs
     while time.monotonic() < end:
         try:
-            out.append(json.loads(lines.get(timeout=.2)))
+            line = json.loads(lines.get(timeout=.2))
         except queue.Empty:
             continue
+        if line["event"] in ("level", "mood"):
+            continue
+        out.append(line)
         if out[-1]["event"] == event:
             break
     return [e["event"] for e in out]
@@ -188,7 +252,7 @@ order(do="say_end")
 check("serve: reads streamed pieces", until("idle") == ["speaking", "idle"])
 order(do="say", text="First sentence of a long answer that keeps going. "); until("speaking")
 order(do="set", voice="M2", speed=1.2); order(do="hush"); a = until("idle", 5); order(do="say", text="This must not be spoken. "); order(do="say_end")
-time.sleep(1.5); check("serve: hush drops the rest of that answer", a == ["idle"] and lines.empty())
+check("serve: hush drops the rest of that answer", a == ["idle"] and until("speaking", 1.5) == [])
 p.stdin.write("not json\n"); order(do="nonsense"); order(do="say", text="Still working fine."); order(do="say_end")
 check("serve: survives bad lines", until("idle") == ["speaking", "idle"])
 p.stdin.close()

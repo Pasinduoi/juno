@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use tauri::window::Color;
-use tauri::{Manager, RunEvent, State};
+use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -49,6 +49,97 @@ fn remember_theme(app: tauri::AppHandle, dark: bool) {
         let _ = std::fs::write(marker, "");
     } else {
         let _ = std::fs::remove_file(marker);
+    }
+}
+
+const ORB: f64 = 132.0;
+const ORB_WIDE: f64 = 400.0;
+
+/// Where the user left the small Juno: its right edge and its top.
+fn orb_file(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_config_dir().ok().map(|dir| dir.join("orb"))
+}
+
+/// Puts the small Juno's right edge and top there, but always whole on a screen.
+fn place_orb(window: &WebviewWindow, right: i32, top: i32, wide: bool) {
+    let monitors = window.available_monitors().unwrap_or_default();
+    let on = monitors.iter().find(|m| {
+        let (at, size) = (m.position(), m.size());
+        right > at.x && right <= at.x + size.width as i32 && top >= at.y && top < at.y + size.height as i32
+    });
+    let Some(monitor) = on.cloned().or_else(|| window.primary_monitor().ok().flatten()) else { return };
+    let scale = monitor.scale_factor();
+    let width = ((if wide { ORB_WIDE } else { ORB }) * scale) as i32;
+    let height = (ORB * scale) as i32;
+    let area = monitor.work_area();
+    let (x0, y0) = (area.position.x, area.position.y);
+    let (x1, y1) = (x0 + area.size.width as i32, y0 + area.size.height as i32);
+    let (right, top) = if on.is_some() { (right, top) } else { (x1 - 24, y1 - height - 24) };
+    let x = (right - width).min(x1 - width).max(x0);
+    let y = top.min(y1 - height).max(y0);
+    let _ = window.set_size(PhysicalSize::new(width as u32, height as u32));
+    let _ = window.set_position(PhysicalPosition::new(x, y));
+}
+
+fn orb_corner(window: &WebviewWindow) -> Option<(i32, i32)> {
+    let (at, size) = (window.outer_position().ok()?, window.outer_size().ok()?);
+    Some((at.x + size.width as i32, at.y))
+}
+
+fn close_orb(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("orb") else { return };
+    if let (Some((right, top)), Some(file)) = (orb_corner(&window), orb_file(app)) {
+        let _ = std::fs::write(file, format!("{right} {top}"));
+    }
+    let _ = window.destroy();
+}
+
+/// A small Juno on top of other windows. It never takes the keyboard away from them.
+#[tauri::command]
+async fn show_orb(app: tauri::AppHandle, show: bool) -> Result<(), String> {
+    if !show {
+        close_orb(&app);
+        return Ok(());
+    }
+    if app.get_webview_window("orb").is_some() {
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(&app, "orb", WebviewUrl::default())
+        .title("Juno")
+        .inner_size(ORB, ORB)
+        .decorations(false)
+        .transparent(true)
+        .background_color(Color(0, 0, 0, 0))
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let saved = orb_file(&app).and_then(|file| std::fs::read_to_string(file).ok()).unwrap_or_default();
+    let mut numbers = saved.split_whitespace().filter_map(|n| n.parse().ok());
+    let (right, top) = (numbers.next().unwrap_or(i32::MIN), numbers.next().unwrap_or(i32::MIN));
+    place_orb(&window, right, top, false);
+    window.show().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn orb_size(app: tauri::AppHandle, wide: bool) {
+    if let Some(window) = app.get_webview_window("orb") {
+        if let Some((right, top)) = orb_corner(&window) {
+            place_orb(&window, right, top, wide);
+        }
+    }
+}
+
+#[tauri::command]
+async fn show_main(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
     }
 }
 
@@ -114,7 +205,13 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(SidecarState::default())
         .manage(Token(new_token()))
-        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme])
+        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme, show_orb, orb_size, show_main])
+        .on_window_event(|window, event| {
+            // Juno ends with its main window, so the small one must not keep it open.
+            if window.label() == "main" && matches!(event, WindowEvent::CloseRequested { .. }) {
+                close_orb(window.app_handle());
+            }
+        })
         .setup(|app| {
             if dark_marker(app.handle()).is_some_and(|marker| marker.exists()) {
                 paint_window(app.handle(), true);

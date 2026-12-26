@@ -14,10 +14,17 @@ interface Props {
   refresh: () => void;
 }
 
-function RunRow({ run, open, onOpen }: { run: RunSummary; open: boolean; onOpen: () => void }) {
+function RemoveButton({ label, onClick, className = "" }: { label: string; onClick: () => void; className?: string }) {
   return (
-    <button type="button" onClick={onOpen} aria-current={open}
-      className={`flex w-full items-start gap-2 border-l-2 px-4 py-2.5 text-left transition-colors ${open ? "border-red bg-sheet" : "border-transparent hover:bg-shade"}`}>
+    <button type="button" aria-label={label} title={label} onClick={onClick}
+      className={`flex h-6 w-6 shrink-0 items-center justify-center text-ink-3 opacity-50 transition-opacity hover:text-red focus-visible:opacity-100 group-hover:opacity-100 ${className}`}><CloseGlyph size={13} /></button>
+  );
+}
+
+function RunRow({ run, open, onOpen, onDelete }: { run: RunSummary; open: boolean; onOpen: () => void; onDelete?: () => void }) {
+  return (
+    <div className={`group flex items-start border-l-2 transition-colors ${open ? "border-red bg-sheet" : "border-transparent hover:bg-shade"}`}>
+    <button type="button" onClick={onOpen} aria-current={open} className={`flex min-w-0 flex-1 items-start gap-2 py-2.5 pl-4 text-left ${onDelete ? "pr-1" : "pr-4"}`}>
       <span className="flex h-5 w-4 shrink-0 items-center justify-center"><StatusMark status={run.status} /></span>
       <span className="min-w-0 flex-1">
         <span className={`line-clamp-2 text-[14px] leading-5 ${run.seen || isLive(run.status) ? "" : "font-bold"}`}>{run.task}</span>
@@ -26,6 +33,8 @@ function RunRow({ run, open, onOpen }: { run: RunSummary; open: boolean; onOpen:
         </span>
       </span>
     </button>
+    {onDelete && <RemoveButton label="Delete this chat" onClick={onDelete} className="mr-2 mt-2" />}
+    </div>
   );
 }
 
@@ -65,13 +74,22 @@ export function AgentView({ state, run, openRun, onOpen, refresh }: Props) {
                 <span className="line-clamp-2 text-[14px] leading-5">{s.task}</span>
                 <span className="mt-0.5 block text-[12px] text-ink-3">{describeSchedule(s)}{s.enabled && s.next ? `, next ${formatWhen(s.next)}` : s.repeat === "once" ? ", finished" : ", off"}</span>
               </button>
-              <button type="button" aria-label="Delete schedule" onClick={() => act(api(`/agent/schedules/${s.id}`, "DELETE"))}
-                className="flex h-6 w-6 items-center justify-center text-ink-3 opacity-0 hover:text-red focus-visible:opacity-100 group-hover:opacity-100"><CloseGlyph size={13} /></button>
+              <RemoveButton label="Delete schedule" onClick={() => void act(api(`/agent/schedules/${s.id}`, "DELETE"))} />
+            </div>
+          ))}
+
+          {state.reminders.length > 0 && <h3 className="px-4 pb-1 pt-5 text-[13px] font-bold">Reminders</h3>}
+          {state.reminders.map((r) => (
+            <div key={r.id} className="group flex items-start gap-2 py-2 pl-4 pr-2 hover:bg-shade">
+              <p className="min-w-0 flex-1 text-[14px] leading-5"><span className="line-clamp-2">{r.text}</span>
+                <span className={`mt-0.5 block text-[12px] ${r.rang ? "font-semibold text-red-deep" : "text-ink-3"}`}>{r.rang ? "Now" : formatWhen(r.at)}</span></p>
+              <RemoveButton label="Remove reminder" onClick={() => void act(api(`/agent/reminders/${r.id}`, "DELETE"))} />
             </div>
           ))}
 
           {past.length > 0 && <h3 className="px-4 pb-1 pt-5 text-[13px] font-bold">Finished</h3>}
-          {past.map((r) => <RunRow key={r.id} run={r} open={r.id === openRun} onOpen={() => onOpen(r.id)} />)}
+          {past.map((r) => <RunRow key={r.id} run={r} open={r.id === openRun} onOpen={() => onOpen(r.id)}
+            onDelete={() => { if (r.id === openRun) onOpen(null); void act(api(`/agent/runs/${r.id}`, "DELETE")); }} />)}
           {error && <p role="alert" className="px-4 pt-3 text-[13px] text-red-deep">{error}</p>}
         </div>
       </aside>

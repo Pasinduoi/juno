@@ -99,6 +99,12 @@ def save_schedule(body: dict) -> dict:
     return {"ok": True}
 
 
+@router.delete("/reminders/{reminder_id}")
+def delete_reminder(reminder_id: str) -> dict:
+    _try(manager.reminders.remove, reminder_id)
+    return {"ok": True}
+
+
 @router.delete("/schedules/{schedule_id}")
 def delete_schedule(schedule_id: str) -> dict:
     _try(manager.delete_schedule, schedule_id)

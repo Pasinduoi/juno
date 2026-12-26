@@ -91,7 +91,7 @@ https://github.com/Niko1221/Strata (`strata-control-…-windows-x86_64.zip` unde
 
 ## Working on the code
 
-- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_engine_plan.py`, `test_voice_api.py` and `test_voice_talk.py`.
+- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_engine_plan.py`, `test_extras.py` (reminders, lights, hotkeys), `test_voice_api.py` and `test_voice_talk.py`.
 - Never change the identifier `com.terminal.desktop` or the `terminal_*` storage keys: saved chats are stored under them.
 - Use the colour names in `src/theme.css` (`bg-paper`, `text-ink`), so light and dark mode both work.
 - Only one engine fits on the card. Close Juno before starting another copy of the model.

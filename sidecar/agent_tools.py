@@ -21,8 +21,9 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
-from agent_desktop import APP_TOOLS, DesktopError
+from agent_desktop import APP_TOOLS, NOTE, DesktopError, screen_picture
 from agent_policy import Context, is_private, resolve
+from hue import Hue, HueError
 from search import search_web
 
 _MAX_PAGE_BYTES = 3_000_000
@@ -286,4 +287,21 @@ def run_tool(ctx: Context, tool: str, args: dict) -> str | dict:
         return move_file(resolve(args["from"], base), resolve(args["to"], base))
     if tool == "trash_file":
         return trash_file(resolve(args["path"], base))
+    if tool == "see_screen":
+        try:
+            front, picture = screen_picture()
+        except DesktopError as exc:
+            raise ToolError(str(exc)) from exc
+        return {"text": f"{NOTE}The user's screen now, with {front} in front. For the exact words in that window, use see_window.", "image": picture}
+    if tool == "remind":
+        if args.get("remove"):
+            return ctx.reminders.remove(str(args["remove"]))
+        if not args.get("text"):
+            return ctx.reminders.list()
+        return ctx.reminders.add(args["text"], args.get("minutes"), args.get("at") or "")
+    if tool == "lights":
+        try:
+            return Hue().use(str(args.get("name") or ""), args.get("on"), args.get("brightness"), str(args.get("colour") or ""), str(args.get("scene") or ""))
+        except HueError as exc:
+            raise ToolError(str(exc)) from exc
     raise ToolError(f"Unknown tool {tool}")

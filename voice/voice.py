@@ -7,12 +7,17 @@ As a program, which is how Juno runs it (one JSON object per line, UTF-8):
     in:  {"do":"start"} {"do":"stop"} {"do":"cancel"} {"do":"hush"} {"do":"close"}
          {"do":"say","text":"..."} for each piece as it is written, then {"do":"say_end"}
          {"do":"set","voice":"F4","speed":1.05} from the next answer on
+         {"do":"guard"} listens while it reads aloud, so you can talk over it; "start",
+         "cancel" and {"do":"guard_off"} end that
     out: {"event":"ready"|"listening"|"transcribing"|"nothing_heard"|"speaking"|"idle"}
          {"event":"level","value":0.4} {"event":"text","text":"..."} {"event":"error","message":"..."}
+         {"event":"mood","value":"calm"|"bright"|"curious"|"laugh"|"sigh"} of what it is saying
+         while guarding: {"event":"hearing"}, then {"event":"said","text":"...","over":"..."}
+         ("over" is the sentence it was in the middle of) or {"event":"resume"} if it was nothing
 
 It exits when stdin closes. Notes for debugging go to stderr, never to stdout, and
-never include what was said. The mic is open only while listening, and sound is
-kept in memory only. Nothing is downloaded; DIR (default: models, next to this
+never include what was said. The mic is open only while listening or guarding, and
+sound is kept in memory only. Nothing is downloaded; DIR (default: models, next to this
 file) must hold whisper/ and supertonic/ or kokoro/.
 
 Listening runs on the processor. Reading aloud runs on an NVIDIA card (about 0.5 GB)
@@ -31,6 +36,7 @@ import sys
 import threading
 import time
 import unicodedata
+from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -47,6 +53,12 @@ LEAST_SPEECH = 0.25   # seconds; Whisper invents words from clips with less
 SPEED = 1.05
 LONGEST_PIECE = 260    # characters prepared at once
 QUIET_BEFORE, QUIET_AFTER = .04, .22   # seconds of silence kept around a sentence
+AHEAD = .2             # seconds of sound handed to the speakers early, so none is ever missing
+LEARN = 2.5            # seconds of its own voice it needs to hear before you can talk over it
+HOLD_LAG = .35         # seconds until its own voice is really gone after it pauses
+NOT_WORDS = {"mm", "mhm", "mmhmm", "hm", "hmm", "uh", "um", "uhhuh", "ah", "oh", "huh"}   # said while listening
+SHORT_WORDS = {"stop", "wait", "no", "yes", "yeah", "yep", "nope", "okay", "ok", "juno", "heyjuno", "hey", "pause", "quiet", "enough",
+               "holdon", "hangon", "waitwait", "stopstop", "nono", "junostop", "okaystop", "thatsenough", "nevermind", "thanks", "thankyou"}
 SOUNDS = r"<(?:laugh|sigh|breath)>"
 CUDA_FILES = [Path.home() / ".unsloth/studio/unsloth_studio/Lib/site-packages/torch/lib"]
 
@@ -118,12 +130,189 @@ def _trim(audio: np.ndarray, rate: int) -> np.ndarray:
     return audio[max(0, heard[0] - int(QUIET_BEFORE * rate)):heard[-1] + int(QUIET_AFTER * rate)]
 
 
+def _for_ears(audio: np.ndarray, rate: int) -> np.ndarray:
+    """The same sound at the rate the mic uses, without what that can't hold."""
+    n = np.arange(-40, 41)
+    smooth = np.sinc(n * 2 * 7400 / rate) * np.hanning(83)[1:-1]
+    audio = np.convolve(audio, smooth / smooth.sum(), "same")
+    at = np.arange(0, len(audio), rate / RATE)
+    return np.interp(at, np.arange(len(audio)), audio).astype(np.float32)
+
+
 def _cuda_folder() -> Path | None:
     """Where NVIDIA's files are, if the graphics card can be used."""
     import onnxruntime as ort
     if "CUDAExecutionProvider" not in ort.get_available_providers():
         return None
     return next((f for f in CUDA_FILES if (f / "cudnn64_9.dll").is_file() and (f / "cublasLt64_13.dll").is_file()), None)
+
+
+def _mood(words: str) -> str:
+    if found := re.search(r"<(laugh|sigh)>", words):
+        return found[1]
+    return "bright" if "!" in words else "curious" if "?" in words else "calm"
+
+
+def _loudness(audio: np.ndarray, floor: float, span: float) -> float:
+    """0 to 1, in the way ears hear it."""
+    loud = float(np.sqrt((audio ** 2).mean())) if len(audio) else 0.0
+    return round(min(1.0, max(0.0, (20 * math.log10(loud + 1e-6) + floor) / span)), 2)
+
+
+def _own_words(heard: str, said: str) -> bool:
+    """Whether the mic only caught what Juno itself was saying, perhaps written a bit wrong."""
+    bare = lambda t: re.sub(r"[^a-z0-9]", "", t.lower())
+    got, own = bare(heard), bare(said)
+    same = SequenceMatcher(None, own, got, autojunk=False).get_matching_blocks()
+    return sum(b.size for b in same if b.size >= 3) >= .6 * len(got)
+
+
+class _Echo:
+    """Takes Juno's own voice out of what the mic hears, so only yours is left.
+
+    It knows exactly what is being played and learns how that sounds at the mic (a
+    frequency-domain Kalman filter, half a second long). It also knows how unsure it
+    still is, and mutes what could be left over. The delay from speakers to mic changes
+    a little each time they start, so each time it first looks where its voice is."""
+    HOP, PARTS = 256, 32
+    AGAIN = 4                              # times it goes over the first seconds
+    LINE_UP = .4                           # seconds of its voice needed for that
+    SHIFT = int(.09 * RATE)                # the most the delay can change
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        size = (self.PARTS, self.HOP + 1)
+        self._room, self._unsure = np.zeros(size, complex), np.exp(-np.arange(self.PARTS) / 12)[:, None] * np.ones(size)
+        self._noise = np.full(self.HOP + 1, 1e-2)
+        self._known: list = []             # what it had learned 0.5 to 1 seconds ago
+        self._hops = 0
+        self.heard = 0.0                   # seconds it has learned from
+        self._lesson: list | None = []     # the first of them, to go over again
+        self._window = np.sqrt(np.hanning(2 * self.HOP + 1)[:-1])
+        self._past = self.HOP * (self.PARTS + 1) + self.SHIFT
+        self.forget()
+
+    def played(self, audio: np.ndarray) -> None:
+        with self._lock:
+            self._track = np.concatenate([self._track, audio])
+
+    def forget(self) -> None:
+        """Forgets the sound, not the room."""
+        with self._lock:
+            self._track = np.zeros(self._past, np.float32)    # what was played, then what comes next
+        self._sent = np.zeros_like(self._room)
+        self._before, self._tail = np.zeros((2, self.HOP))
+        self._quiet, self._dry, self._lining_up, self._compare = 1.0, 1, False, []
+
+    def undo(self) -> None:
+        """Goes back to what it knew before you began to talk, which isn't part of the room."""
+        if self._known:
+            self._room, self._unsure = (x.copy() for x in self._known[0])
+
+    @property
+    def ready(self) -> bool:
+        """Whether it can tell its own voice from yours now."""
+        return self.heard >= LEARN and not self._lining_up
+
+    def clean(self, mic: np.ndarray) -> np.ndarray:
+        """The mic without Juno."""
+        self.loud = 0.0                    # how loud Juno was in it
+        return np.concatenate([self._hop(mic[at:at + self.HOP]) for at in range(0, len(mic), self.HOP)]).astype(np.float32)
+
+    def _next(self) -> np.ndarray:
+        """What was played with this piece of the mic."""
+        hop = self.HOP
+        with self._lock:
+            ahead = len(self._track) - self._past
+            self._dry = self._dry + 1 if ahead < hop or (self._dry and ahead < .1 * RATE and self._dry < 8) else 0
+            if self._dry:                  # nothing is being played, or it only just began
+                if ahead < hop:
+                    self._dry = 1
+                self._track = np.concatenate([self._track[:self._past], np.zeros(hop, np.float32), self._track[self._past:]])
+            self._track = self._track[hop:]
+            now = self._track[self._past - hop:self._past]
+        if np.abs(now).max() > .01:
+            if self._quiet >= .3 and self.heard >= LEARN:
+                self._lining_up, self._compare = True, []
+            self._quiet = 0.0
+            self.heard += hop / RATE
+        else:
+            self._quiet += hop / RATE
+        return now
+
+    def _line_up(self, mic, guess) -> None:
+        self._compare.append((mic, guess))
+        if len(self._compare) * self.HOP < self.LINE_UP * RATE:
+            return
+        heard, own = (np.concatenate([c[i] for c in self._compare]) for i in (0, 1))
+        size = 2 * len(heard)
+        match = np.fft.irfft(np.fft.rfft(heard, size) * np.conj(np.fft.rfft(own, size)))
+        match = np.concatenate([match[-self.SHIFT:], match[:self.SHIFT]]) / (math.sqrt(float(heard @ heard) * float(own @ own)) + 1e-9)
+        best = int(match.argmax())
+        if match[best] < .4 and len(self._compare) * self.HOP < 1.2 * RATE:
+            return                         # you may be talking too: listen a bit longer
+        self._lining_up = False
+        if match[best] >= .4 and (late := best - self.SHIFT):
+            with self._lock:               # move the track, and work out again what was sent
+                if late > 0:
+                    self._track = np.concatenate([np.zeros(late, np.float32), self._track])
+                else:
+                    self._track = np.concatenate([self._track[-late:], np.zeros(max(0, self._past + late - len(self._track) - late), np.float32)])
+                if len(self._track) < self._past:
+                    self._track = np.pad(self._track, (0, self._past - len(self._track)))
+                past = self._track[:self._past]
+            for k in range(self.PARTS):
+                end = self._past - k * self.HOP
+                self._sent[k] = np.fft.rfft(past[end - 2 * self.HOP:end])
+
+    def _learn(self, mic, miss, sent, power) -> None:
+        hop = self.HOP
+        for first in (True, False):        # twice from each piece
+            error = np.fft.rfft(np.concatenate([np.zeros(hop), miss]))
+            left = (self._unsure * power).sum(axis=0) * .5
+            if first:
+                self._noise = .8 * self._noise + .2 * np.maximum(np.abs(error) ** 2 - left, 0) + 1e-6
+            gain = self._unsure / (left + self._noise + 1e-6)
+            step = np.fft.irfft(gain * np.conj(sent) * error, axis=1)
+            step[:, hop:] = 0
+            self._room += np.fft.rfft(step, axis=1)
+            self._unsure = np.maximum(1 - .5 * gain * power, 0) * self._unsure
+            if first:
+                miss = mic - np.fft.irfft((self._room * sent).sum(axis=0))[hop:]
+        self._unsure = .998 * self._unsure + 1e-4 * np.abs(self._room) ** 2 + 1e-8
+
+    def _hop(self, mic):
+        hop = self.HOP
+        self._next()
+        self._sent = np.roll(self._sent, 1, axis=0)
+        self._sent[0] = np.fft.rfft(self._track[self._past - 2 * hop:self._past])
+        guess = np.fft.irfft((self._room * self._sent).sum(axis=0))[hop:]
+        if self._lining_up:
+            self._line_up(mic, guess)
+            guess = np.fft.irfft((self._room * self._sent).sum(axis=0))[hop:]
+        power = np.abs(self._sent) ** 2
+        left = (self._unsure * power).sum(axis=0)          # how much echo it may miss
+        rest = mic - guess
+        self.loud = max(self.loud, math.sqrt(float(guess @ guess) / hop))
+        if left.max() > 1e-6 and not self._lining_up:
+            self._hops += 1
+            if self._hops % 32 == 0 and self.ready:
+                self._known = [*self._known, (self._room.copy(), self._unsure.copy())][-2:]
+            self._learn(mic, rest, self._sent, power)
+            if self._lesson is not None and self.heard > 0:
+                self._lesson.append((mic, self._sent.copy()))
+                if self.heard >= LEARN:
+                    lesson, self._lesson = self._lesson, None
+                    for _ in range(self.AGAIN):
+                        for was, sent in lesson:
+                            self._learn(was, was - np.fft.irfft((self._room * sent).sum(axis=0))[hop:], sent, np.abs(sent) ** 2)
+        sound = np.fft.rfft(np.concatenate([self._before, rest]) * self._window)
+        self._before = rest
+        echo = np.abs((self._room * self._sent).sum(axis=0)) ** 2
+        sound *= np.sqrt(np.clip(1 - 4 * (.5 * left + .02 * echo) / (np.abs(sound) ** 2 + 1e-9), 0, 1))
+        sound = np.fft.irfft(sound) * self._window
+        done, self._tail = sound[:hop] + self._tail, sound[hop:]
+        return done
 
 
 class _Kokoro:
@@ -225,6 +414,15 @@ class _Take:
         self.thread: threading.Thread | None = None
 
 
+class _Guard:
+    """The mic while Juno works or talks, so you can talk over it."""
+    def __init__(self):
+        self.end = threading.Event()
+        self.open = threading.Event()      # the mic has begun
+        self.hearing = False               # you are talking, or it seems so
+        self.thread: threading.Thread | None = None
+
+
 class Voice:
     def __init__(self, on_event: Callable[[str, object], None], *,
                  models: str | Path | None = None, voice: str = "F4", speed: float = SPEED, card: bool = True,
@@ -234,6 +432,7 @@ class Voice:
         self._models = Path(models or Path(__file__).resolve().parent / "models")
         self._threads, self._language, self._silent = threads, language, silent
         self.voice, self.speed, self.mic, self.speaker = voice, speed, mic, speaker
+        self.guard_pause = PAUSE
         self._card = card                  # try the graphics card
         self._lock = threading.RLock()
         self._model_lock = threading.Lock()
@@ -244,6 +443,11 @@ class Voice:
         self._audio_lock = threading.Lock()
         self._streams = 0
         self._closed = False
+        self._guard: _Guard | None = None
+        self._held = False                 # reading waits, because you may be talking
+        self._saying = ""                  # the sentence being read
+        self._said = ""                    # the last few
+        self._echo = _Echo()
 
     # ---- models ----
     def warm(self) -> None:
@@ -355,6 +559,10 @@ class Voice:
     def start(self, source: Iterable[np.ndarray] | None = None, patience: float = GIVE_UP,
               pause: float = PAUSE) -> bool:
         """Start listening. False if it already is. `source` replaces the mic in tests."""
+        with self._lock:
+            if self._guard and self._guard.hearing:
+                return False               # you are already talking to it
+        self.unguard()
         self.hush()                        # or it would hear itself
         last = self._take
         if last and last.drop and last.thread is not threading.current_thread():
@@ -373,6 +581,7 @@ class Voice:
             take.end.set()
 
     def cancel(self) -> None:
+        self.unguard()
         with self._lock:
             if take := self._take:
                 take.drop = True
@@ -438,8 +647,7 @@ class Voice:
                 total += len(block)
                 if len(block) and time.monotonic() - shown >= LEVEL_EVERY:
                     shown = time.monotonic()
-                    loud = float(np.sqrt((audio[-1] ** 2).mean()))
-                    self._emit("level", round(min(1.0, max(0.0, (20 * math.log10(loud + 1e-6) + 60) / 50)), 2))
+                    self._emit("level", _loudness(audio[-1], 60, 50))
                 if take.end.is_set() or total > (LONGEST + take.patience) * RATE:
                     break
                 if self._vad is None or total - checked < RATE // 4:
@@ -480,9 +688,141 @@ class Voice:
         if 0 < peak < .3:
             audio = audio * (.3 / peak)
         segments, _ = self._whisper.transcribe(
-            audio, language=self._language, beam_size=1, condition_on_previous_text=False)
+            audio, language=self._language, beam_size=1, condition_on_previous_text=False,
+            # From noise it can otherwise write on and on, and then start over up to five times.
+            temperature=(0, .4), max_new_tokens=min(220, 24 + 10 * len(audio) // RATE))
         return " ".join(s.text.strip() for s in segments
                         if not (s.no_speech_prob > .6 and s.avg_logprob < -.7)).strip()
+
+    # ---- being talked over ----
+    def guard(self, source: Iterable[np.ndarray] | None = None) -> None:
+        """Keep an ear open while working or reading aloud, until you say something."""
+        with self._lock:
+            if self._closed or self._guard or self._take:
+                return
+            guard = self._guard = _Guard()
+            guard.thread = threading.Thread(target=self._watch, args=(guard, source), daemon=True)
+            guard.thread.start()
+
+    def _wait_for_mic(self) -> None:
+        """Its voice must not start before the mic has: then it couldn't match the two."""
+        guard, end = self._guard, time.monotonic() + 2
+        while guard and guard is self._guard and not guard.open.is_set() and time.monotonic() < end:
+            time.sleep(.01)
+
+    def unguard(self) -> None:
+        with self._lock:
+            guard, self._guard, self._held = self._guard, None, False
+        if guard:
+            guard.end.set()
+            if guard.thread is not threading.current_thread():
+                guard.thread.join(1)       # let the mic close
+
+    def _watch(self, guard, source):
+        try:
+            self._load_ears()
+            self._echo.forget()
+            blocks = self._mic_blocks() if source is None else iter(source)
+            try:
+                need = .24                 # seconds of speech that count as you talking
+                while not guard.end.is_set():
+                    caught = self._catch(guard, blocks, need)
+                    if caught is None:
+                        return
+                    audio, sure, over, said = caught
+                    self._tell_guard(guard, "transcribing")
+                    text = self._transcribe(audio)
+                    bare = re.sub(r"[^a-z]", "", text.lower())
+                    # Real words go on after it has gone quiet. A scrap of sound that doesn't is
+                    # easily written down as words nobody said, so only clear short ones count.
+                    if bare and bare not in NOT_WORDS and (sure or bare in SHORT_WORDS and not _own_words(text, said)):
+                        self._tell_guard(guard, "said", {"text": text, "over": over})
+                        with self._lock:   # what it was reading is over, unless a new answer has begun
+                            if self._guard is guard:
+                                self.hush()
+                                self._guard = None         # so that the next one can start
+                        return
+                    need = min(.6, need * 1.4)       # something here sounds like talking: be less eager
+                    if source is None:
+                        guard.open.clear()
+                        blocks.close()               # drop what came in meanwhile
+                        blocks = self._mic_blocks()
+                    else:
+                        self._echo.forget()
+                    with self._lock:
+                        guard.hearing = False
+                        if self._guard is guard:
+                            self._held = False
+                        self._tell_guard(guard, "resume")
+            finally:
+                if hasattr(blocks, "close"):
+                    blocks.close()
+        except Exception as e:             # talking over it doesn't work now; the rest does
+            print(f"voice: guarding failed: {type(e).__name__}: {e}", file=sys.stderr)
+        finally:
+            with self._lock:
+                if self._guard is guard:
+                    self._guard, self._held = None, False
+
+    def _tell_guard(self, guard, name, value=None):
+        with self._lock:
+            if self._guard is guard and not guard.end.is_set():
+                self._emit(name, value)
+
+    def _catch(self, guard, blocks, need):
+        """Wait for you to talk, pause the reading, and record until you stop."""
+        audio = []
+        checked = total = held_at = after = 0
+        spoke_at = shown = own = 0         # own: how loud Juno was at the mic just now
+        over = said = ""
+        for block in blocks:
+            if guard.end.is_set():
+                return None
+            if not guard.open.is_set():    # from here on it knows all that the mic hears of it
+                self._echo.forget()
+                guard.open.set()
+            clean = self._echo.clean(np.asarray(block, dtype=np.float32))
+            if self._saying and not guard.hearing and not self._echo.ready:
+                clean = np.zeros_like(clean)         # can't tell its own voice from yours yet
+            audio.append(clean)
+            own = max(self._echo.loud, own * .9)
+            total += len(clean)
+            if not guard.hearing and len(audio) * len(clean) > 2 * RATE:
+                audio.pop(0)
+            if guard.hearing and time.monotonic() - shown >= LEVEL_EVERY:
+                shown = time.monotonic()
+                self._emit("level", _loudness(clean, 60, 50))
+            if total - checked < RATE // 8:
+                continue
+            new, checked = total - checked, total
+            recent = np.concatenate(audio[-(3 * RATE // (2 * len(clean))):])
+            recent = recent[len(recent) % WINDOW:]
+            speech = self._vad(recent).ravel() >= SPEECH + .1
+            if not guard.hearing:
+                last = speech[-14:]        # the last 0.45 seconds
+                if last.sum() * WINDOW < need * RATE:
+                    continue
+                piece = recent[-14 * WINDOW:].reshape(-1, WINDOW)[-len(last):][last]
+                if math.sqrt(float((piece ** 2).mean())) < max(.003, .2 * own):
+                    continue               # what is left of Juno's own voice, or someone far away
+                with self._lock:
+                    if guard.end.is_set():
+                        return None
+                    guard.hearing = self._held = True
+                    over, said = self._saying, self._said
+                    self._emit("hearing")
+                self._echo.undo()
+                held_at = spoke_at = total
+                continue
+            fresh = speech[-max(1, new // WINDOW):]
+            if fresh.any():
+                spoke_at = total
+                if total - held_at > HOLD_LAG * RATE:
+                    after += int(fresh.sum()) * WINDOW
+            sure = after > .25 * RATE      # it was silent by then, so this is you
+            if total - spoke_at > (self.guard_pause if sure else .6) * RATE or total > LONGEST * RATE:
+                return np.concatenate(audio), sure, over, said
+        return None
 
     # ---- reading aloud ----
     def say(self, text: str | Iterable[str]) -> threading.Thread:
@@ -498,6 +838,7 @@ class Voice:
     def hush(self) -> None:
         with self._lock:
             self._talk += 1
+            self._held = False
 
     def _say(self, tokens, mine):
         current = lambda: self._talk == mine and not self._closed
@@ -520,12 +861,12 @@ class Voice:
                         if not current():
                             return
                         if words:
-                            put(self._create(words))
+                            put((*self._create(words), words))
                 put(None)
             except Exception as e:
                 put(e)
 
-        started = False
+        started, mood, shown = False, "", 0.0
         out = None
         try:
             threading.Thread(target=prepare, daemon=True).start()
@@ -538,21 +879,47 @@ class Voice:
                     break
                 if isinstance(item, Exception):
                     raise item
-                audio, rate = item
+                audio, rate, words = item
                 if not len(audio):
                     continue
                 if out is None:
                     out = _Silence(rate) if self._silent else self._open(
-                        "OutputStream", device=self.speaker, channels=1, samplerate=rate, dtype="float32")
+                        "OutputStream", device=self.speaker, channels=1, samplerate=rate, dtype="float32", latency=AHEAD)
+                    self._wait_for_mic()
                     out.start()
                 if not started:
                     started = True
                     self._emit("speaking")
+                self._saying = re.sub(SOUNDS, "", words).strip()
+                self._said = f"{self._said} {self._saying}"[-400:]
+                if _mood(words) != mood:
+                    mood = _mood(words)
+                    self._emit("mood", mood)
                 step = rate // 20          # short pieces, so hush() acts at once
-                for i in range(0, len(audio), step):
+                own = _for_ears(audio, rate)
+                i = 0
+                while i < len(audio):
+                    if self._held and current():
+                        out.abort()        # quiet at once
+                        self._echo.forget()
+                        while self._held and current():
+                            time.sleep(.02)
+                        self._wait_for_mic()
+                        if current():
+                            out.start()    # and on from what the speakers dropped
+                            i = max(0, i - int(AHEAD * rate))
                     if not current():
                         break
-                    out.write(audio[i:i + step].reshape(-1, 1))
+                    part = audio[i:i + step]
+                    guard = self._guard
+                    if guard and guard.open.is_set():    # so that it can tell its own voice from yours
+                        self._echo.played(own[i * RATE // rate:(i + step) * RATE // rate])
+                    if time.monotonic() - shown >= LEVEL_EVERY and not self._held:
+                        shown = time.monotonic()
+                        self._emit("level", _loudness(part, 42, 32))
+                    out.write(part.reshape(-1, 1))
+                    i += step
+            self._saying = ""
             if out is not None:
                 out.stop() if current() else out.abort()
         except Exception as e:
@@ -577,11 +944,13 @@ def serve(args) -> None:
     os.dup2(2, 1)
     sys.stdout = sys.stderr
     lock = threading.Lock()
-    field = {"level": "value", "text": "text", "error": "message"}
+    field = {"level": "value", "mood": "value", "text": "text", "error": "message"}
 
     def send(event, value=None):
         line = {"event": event}
-        if event in field:
+        if isinstance(value, dict):
+            line.update(value)
+        elif event in field:
             line[field[event]] = value
         with lock:
             try:
@@ -643,6 +1012,11 @@ def serve(args) -> None:
             if re.fullmatch(r"[FM]\d|[a-z]{2}_[a-z]+", name):
                 voice.voice = name
             voice.speed = min(1.5, number(order, "speed", voice.speed))
+        elif do == "guard":
+            voice.guard_pause = number(order, "pause", PAUSE)
+            voice.guard()
+        elif do == "guard_off":
+            voice.unguard()
         elif do == "stop":
             voice.stop()
         elif do == "cancel":

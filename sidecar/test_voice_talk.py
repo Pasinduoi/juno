@@ -6,7 +6,7 @@ import unittest
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
 from agent_policy import Verdict, spoken_question
-from voice_talk import Talk, means_yes
+from voice_talk import Talk, means_yes, summary
 
 
 class Agent:
@@ -19,10 +19,16 @@ class Agent:
         self.got.append(text)
         return {"id": "r1"}
 
-    def reply(self, run, text):
+    def reply(self, run, text, over=""):
         if self.refuse:
             raise ValueError(self.refuse)
-        self.got.append(text)
+        self.got.append((text, over) if over else text)
+
+    def prepare(self, run):
+        self.ready = run
+
+    def drop_prepared(self):
+        self.ready = None
 
     def decide(self, approval, decision, note):
         self.got.append((approval, decision, note))
@@ -34,7 +40,8 @@ class Agent:
 class Conversation(unittest.TestCase):
     def setUp(self):
         self.orders, self.agent = [], Agent()
-        self.talk = Talk(lambda o, start=True: self.orders.append(o.get("text") or o["do"]), self.agent, lambda e: None)
+        self.flow = False
+        self.talk = Talk(lambda o, start=True: self.orders.append(o.get("text") or o["do"]), self.agent, lambda e: None, lambda: self.flow)
 
     def voice(self, *events):
         for e in events:
@@ -50,6 +57,130 @@ class Conversation(unittest.TestCase):
     def ask(self, text="open notepad"):
         self.talk.tap()
         self.hear(text)
+
+    # ── free flow ──
+
+    def talk_over(self, text, over=""):
+        self.voice("hearing", "transcribing", {"event": "said", "text": text, "over": over})
+
+    def test_without_free_flow_the_mic_is_closed_while_it_works_or_talks(self):
+        self.ask()
+        self.agent_says(("text", "Well, "), ("ask", "a1\nShall I?"), ("answered",), ("text", "ok"), ("text_end",))
+        self.voice("speaking", "idle")
+        self.agent_says(("done",))
+        self.assertFalse({"guard", "guard_off"} & set(self.orders))
+
+    def test_talking_over_it(self):
+        self.flow = True
+        self.ask()
+        self.assertEqual(self.orders[-1], "guard")
+        self.agent_says(("text", "Long "), ("text", "story."), ("text_end",), ("done",))
+        self.voice("speaking", "hearing")
+        self.assertEqual(self.talk.phase, "listening")
+        self.voice("transcribing", {"event": "said", "text": "And tomorrow?", "over": "Long story."})
+        self.assertEqual((self.agent.got[-1], self.talk.phase), (("And tomorrow?", "Long story."), "working"))
+        self.assertEqual(self.orders[-3:], ["hush", "say_end", "guard"])
+        self.voice("idle")
+        self.agent_says(("text", "Tomorrow "), ("text", "is fine."))
+        self.assertEqual(self.orders[-2:], ["Tomorrow ", "is fine."])
+
+    def test_the_rest_of_what_you_talked_over_is_not_read(self):
+        self.flow = True
+        self.ask()
+        self.agent_says(("text", "One, "))
+        self.voice("speaking")
+        self.talk_over("Only two.", "One,")
+        self.agent_says(("text", "three, "), ("text_end",))
+        self.voice("idle")
+        self.agent_says(("text", "Two."))
+        self.assertNotIn("three, ", self.orders)
+        self.assertEqual(self.orders[-1], "Two.")
+
+    def test_a_false_alarm_carries_on(self):
+        self.flow = True
+        self.ask()
+        self.agent_says(("text", "Long story."), ("text_end",))
+        self.voice("speaking", "hearing")
+        self.agent_says(("text", "More."), ("text_end",), ("done",))  # meanwhile
+        self.voice("transcribing", "resume")
+        self.assertEqual(self.talk.phase, "speaking")
+        self.voice("idle", "speaking", "idle")
+        self.assertIn("More.\n", self.orders)
+        self.assertEqual((self.talk.phase, self.orders[-1], len(self.agent.got)), ("starting", "start", 1))
+
+    def test_stop_said_over_it(self):
+        self.flow = True
+        self.ask()
+        self.agent_says(("text", "Long story."), ("text_end",), ("done",))
+        self.voice("speaking")
+        self.talk_over("Stop!")
+        self.voice("idle")
+        self.assertEqual((self.agent.got, self.orders[-1]), (["open notepad"], "start"))
+        self.hear("write a poem")
+        self.talk_over("Stop.")
+        self.assertEqual(self.agent.got[-1], "STOP")
+        self.agent_says(("done",))
+        self.assertEqual(self.orders[-1], "start")
+
+    def test_a_yes_from_before_the_question_does_not_count(self):
+        self.flow = True
+        self.ask()
+        self.voice("hearing")
+        self.agent_says(("ask", "a1\nShall I send it? Say yes or no."))
+        self.voice("transcribing", {"event": "said", "text": "Yes, go on.", "over": ""})
+        self.assertEqual(self.agent.got[-1], ("a1", "deny", "Yes, go on."))
+
+    def test_it_can_not_hear_its_own_question(self):
+        self.flow = True
+        self.ask()
+        self.agent_says(("ask", "a1\nShall I send it? Say yes or no."))
+        self.assertIn("guard_off", self.orders)
+        self.voice("speaking", "idle")
+        self.assertEqual(self.orders[-1], "start")
+        self.hear("Yes.")
+        self.assertEqual((self.agent.got[-1], self.orders[-1]), (("a1", "allow", ""), "guard"))
+
+    # ── news and the stop key ──
+
+    def test_news_waits_for_a_quiet_moment(self):
+        self.talk.announce("Reminder: tea.")
+        self.assertEqual(self.orders, ["Reminder: tea.\n", "say_end"])
+        self.voice("speaking")
+        self.talk.announce("Reminder: cake.")
+        self.assertEqual(len(self.orders), 2)
+        self.voice("idle")
+        self.assertEqual(self.orders[2], "Reminder: cake.\n")
+        self.voice("speaking", "idle")
+        self.ask()
+        self.talk.announce("Your task is finished.")
+        self.assertNotIn("Your task is finished.\n", self.orders)
+        self.agent_says(("text", "Hi."), ("text_end",), ("done",))
+        self.voice("speaking", "idle")
+        self.assertEqual(self.orders[-2:], ["Your task is finished.\n", "say_end"])
+        self.voice("speaking", "idle")
+        self.assertEqual(self.orders[-1], "start")
+
+    def test_what_is_said_about_a_finished_task(self):
+        self.assertEqual(summary({"status": "done", "result": "**Saved** 3 files.\n\n" + "Long. " * 90})[:38], "Your task is finished. Saved 3 files. ")
+        self.assertLess(len(summary({"status": "done", "result": "word " * 900})), 330)
+        self.assertEqual(summary({"status": "stopped", "result": "x"}), "")
+
+    def test_the_stop_key(self):
+        self.ask()
+        self.talk.halt()
+        self.assertEqual((self.talk.phase, self.agent.got[-1]), ("off", "STOP"))
+        self.assertEqual(self.orders[-3:], ["cancel", "hush", "say_end"])
+
+    def test_it_gets_ready_while_you_talk(self):
+        self.talk.tap()
+        self.assertEqual(self.agent.ready, "")
+        self.hear("hi")
+        self.agent_says(("done",))
+        self.assertEqual(self.agent.ready, "r1")
+        self.talk.end()
+        self.assertIsNone(self.agent.ready)
+
+    # ── turns ──
 
     def test_a_whole_turn_and_the_next(self):
         self.ask()

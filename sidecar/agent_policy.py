@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from agent_desktop import APP_TOOLS, Desktop, DesktopError
+from agent_desktop import APP_TOOLS, Desktop, DesktopError, screen_in_front
 
 LEVELS = ("ask", "folder", "full")
 HOME = Path.home()
@@ -65,6 +65,7 @@ class Context:
     allowed: set[str] = field(default_factory=set)  # exact actions OK'd for this run
     desktop: Desktop = field(default_factory=Desktop)
     cleared: tuple | None = None  # the app action that was last let through
+    reminders: object = None
 
 
 @dataclass
@@ -234,6 +235,22 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
 
     if tool in APP_TOOLS:
         return _judge_app(ctx, tool, args)
+
+    if tool == "see_screen":
+        blocked, front = screen_in_front()
+        if blocked:
+            return Verdict("deny", blocked)
+        if ctx.level != "full":
+            return Verdict("ask", "The agent takes one picture of your screen.", f"Screen, with {front} in front", key="screen")
+        return Verdict("allow", "", front)
+
+    # Harmless and easy to undo, so these don't ask at any level.
+    if tool == "remind":
+        return Verdict("allow", "", str(args.get("text") or "Look at the reminders")[:300])
+    if tool == "lights":
+        parts = (args.get("name") or "All lights", {True: "on", False: "off"}.get(args.get("on")), args.get("scene"), args.get("colour"),
+                 f"{args['brightness']}%" if args.get("brightness") is not None else None)
+        return Verdict("allow", "", ", ".join(str(p) for p in parts if p))
 
     return Verdict("deny", f"The tool {tool} isn't available.")
 

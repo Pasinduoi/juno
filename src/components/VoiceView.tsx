@@ -1,15 +1,17 @@
-import type { CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { LEVELS, type AgentState, type Run } from "../lib/agent";
-import type { Talk } from "../lib/voice";
+import { api } from "../lib/api";
+import type { Mood, Talk } from "../lib/voice";
 import { ApprovalCard } from "./agent/ApprovalCard";
-import { MicGlyph } from "./Glyphs";
+import { JunoOrb } from "./JunoOrb";
 import { Markdown } from "./Markdown";
 import { doing } from "./agent/RunView";
 
 interface Props {
   talk: Talk;
-  /** How loud the mic hears you, 0 to 1. */
+  /** How loud you are, or Juno while it talks. 0 to 1. */
   level: number;
+  mood: Mood;
   converse: (order: "tap" | "stop" | "end" | "fresh") => void;
   run: Run | null;
   agent: AgentState | null;
@@ -29,15 +31,33 @@ const HINTS: Record<Talk["phase"], string> = {
   working: "Press the mic to add something.", speaking: "Press the mic to interrupt.",
 };
 
+const FLOW_HINTS: Partial<typeof HINTS> = {
+  working: "Just talk to add something.", speaking: "Talk over Juno whenever you like.",
+};
+
+/** The switch that lets you talk over Juno. */
+function useFlow() {
+  const [flow, setFlow] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { api<{ flow: boolean }>("/voice/settings").then((s) => setFlow(s.flow), () => {}); }, []);
+  const change = (next: boolean) => {
+    setFlow(next);
+    setError("");
+    api("/voice/settings", "PUT", { flow: next }).catch((e) => { setFlow(!next); setError(e instanceof Error ? e.message : "Couldn't save. Try again."); });
+  };
+  return { flow, change, error };
+}
+
 /** Talking with the agent out loud: one big mic, and what is being said. */
-export function VoiceView({ talk, level, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
+export function VoiceView({ talk, level, mood, converse, run, agent, ready, installed, onSteps, refresh }: Props) {
   const { phase } = talk;
+  const { flow, change: changeFlow, error: flowError } = useFlow();
   const on = phase !== "off";
   const queued = phase === "working" && run?.status === "queued";
   const step = run?.steps.at(-1);
   const asking = run !== null && run.approvals.length > 0;
   const now = queued ? "Waiting for the agent to finish another task."
-    : phase === "working" && step?.kind === "tool" ? doing(step) : HINTS[phase];
+    : phase === "working" && step?.kind === "tool" ? doing(step) : (flow && FLOW_HINTS[phase]) || HINTS[phase];
   // Only this turn: what Juno has said since you last spoke.
   const steps = run?.steps ?? [];
   const last = steps.findLastIndex((s) => s.kind === "user");
@@ -55,15 +75,8 @@ export function VoiceView({ talk, level, converse, run, agent, ready, installed,
   return (
     <div className="relative min-h-0 flex-1 overflow-y-auto">
       <div className="flex min-h-full flex-col items-center justify-center px-6 py-8 text-center">
-        <div className={`talk-mic shrink-0 ${asking ? "-my-10 scale-[.6]" : ""}`} style={{ "--level": phase === "listening" ? level : 0 } as CSSProperties}>
-          {phase === "listening" && [1, 2, 3].map((n) => <span key={n} aria-hidden className="talk-ring" style={{ "--n": n } as CSSProperties} />)}
-          {phase !== "listening" && <span aria-hidden className="talk-orbit" data-on={phase === "working" || phase === "writing" || phase === "starting" || undefined} />}
-          <button type="button" onClick={() => converse("tap")} disabled={!ready && !on} data-on={phase === "listening" || undefined} className="talk-button"
-            aria-label={phase === "off" ? "Start talking" : phase === "listening" ? "Finish speaking" : "Interrupt and talk"}>
-            {phase === "speaking"
-              ? <span aria-hidden className="voice-level talk-voice" style={{ height: 52, gap: 6 }}><i /><i /><i /><i /><i /></span>
-              : <MicGlyph size={58} />}
-          </button>
+        <div className={asking ? "-my-10 scale-[.6]" : ""}>
+          <JunoOrb phase={phase} mood={mood} level={level} onPress={() => converse("tap")} disabled={!ready && !on} />
         </div>
 
         <div role="status">
@@ -94,7 +107,13 @@ export function VoiceView({ talk, level, converse, run, agent, ready, installed,
           </section>
         )}
 
-        {agent && <p className="note mt-8">Permission: {LEVELS[agent.settings.level].name}. Change it in Settings.</p>}
+        <label className="mt-8 flex cursor-pointer items-center gap-3 text-left text-[14px]">
+          <input type="checkbox" role="switch" checked={flow} onChange={(e) => changeFlow(e.target.checked)} className="switch" />
+          <span><b>Free flow</b><br /><span className="text-ink-2">{flow ? "The mic stays on during a conversation, so you can talk over Juno. Works best with headphones." : "Talk over Juno while it works or answers."}</span></span>
+        </label>
+        {flowError && <p role="alert" className="mt-2 text-[14px] text-red-deep">{flowError}</p>}
+
+        {agent && <p className="note mt-6">Permission: {LEVELS[agent.settings.level].name}. Change it in Settings.</p>}
       </div>
     </div>
   );
