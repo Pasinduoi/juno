@@ -124,8 +124,15 @@ def saturn(size: int, lines: int, opening: float) -> Image.Image:
 
 
 def grain(size=512) -> Image.Image:
-    """Black and white specks over everything on the home screen. The tile has no seam."""
-    n = specks((size, size), 7, soft=0.2)
+    """Black and white specks over everything on the home screen. The tile has no seam.
+    Specks of one pixel still look coarse where chance puts several together, so these keep apart."""
+    f = np.hypot(np.fft.fftfreq(size)[:, None], np.fft.fftfreq(size)[None])
+    apart = 1 / (1 + np.exp(-(f - 0.36) / 0.025))  # nothing wider than about 3 pixels
+    n = np.random.default_rng(7).standard_normal((size, size))
+    for _ in range(12):  # cutting it into specks brings some clumps back, so again and again
+        n = np.fft.ifft2(np.fft.fft2(n) * apart).real
+        n = np.clip(n / n.std(), -2.55, 2.55)
+        n = np.sign(n) * np.clip(np.abs(n), 0.35, None)
     alpha = np.clip(np.abs(n) - 0.35, 0, 2.2) / 2.2 * 255
     v = np.where(n > 0, 255, 0)
     return Image.fromarray(np.dstack([v, v, v, alpha]).astype(np.uint8))
