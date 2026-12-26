@@ -26,6 +26,10 @@ export const ThinkGlyph = line(<><path d="M8.5 16.5a6.5 6.5 0 117 0v2h-7z" /><pa
 export const MicGlyph = line(<><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.500a6.500 6.500 0 0013 0M12 18v3M8.500 21h7" /></>);
 export const ClockGlyph = line(<><circle cx="12" cy="12" r="8.5" /><path d="M12 7v5l3.5 2" /></>);
 export const FolderGlyph = line(<path d="M3.5 6.5h6l2 2.5h9v10h-17z" />);
+export const CopyGlyph = line(<><path d="M8.5 8.5h11v11h-11z" /><path d="M15.5 8.5v-4h-11v11h4" /></>);
+export const CheckGlyph = line(<path d="M5 12.5l4.5 4.5L19 7.500" />);
+export const PencilGlyph = line(<><path d="M4.500 19.500l1-4.500L16 4.500l3.500 3.500L9 18.500z" /><path d="M13.500 7l3.500 3.500" /></>);
+export const AgainGlyph = line(<><path d="M18.900 9A7.500 7.500 0 1019.500 12" /><path d="M19.500 4.500V9H15" /></>);
 export const TrashGlyph = line(<path d="M5 7h14M9.5 7V4.5h5V7M7 7l.8 12.5h8.4L17 7" />);
 
 /** Four- or eight-point star, used as a marker. */

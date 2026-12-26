@@ -17,6 +17,9 @@ export interface Step {
   status?: "running" | "done" | "failed" | "blocked";
 }
 
+/** A file or folder dropped on a task. */
+export interface TaskItem { name: string; folder: boolean; path: string }
+
 export interface RunSummary {
   id: string; task: string; folders: string[]; level: Level; status: RunStatus;
   created: number; started: number | null; finished: number | null;
@@ -26,6 +29,8 @@ export interface RunSummary {
 export interface Run extends Omit<RunSummary, "last"> {
   steps: Step[];
   changed: Change[];
+  /** Paths of what was dropped on it. */
+  files?: string[];
 }
 
 /** One file change of a task, see sidecar/undo.py. */
@@ -47,7 +52,7 @@ export type Repeat = "once" | "hours" | "daily" | "weekdays" | "weekly";
 
 export interface Schedule {
   id?: string; task: string; folders: string[]; level: Level; repeat: Repeat; enabled: boolean;
-  at?: number; every?: number; time?: string; day?: number; next?: number | null; last_run?: string;
+  at?: number; every?: number; time?: string; day?: number; next?: number | null; last_run?: string; files?: string[];
 }
 
 export interface Reminder { id: string; text: string; at: number; rang: boolean }

@@ -13,27 +13,36 @@ import { OrbitChart } from "./components/OrbitChart";
 import { WindowControls } from "./components/WindowControls";
 import { Wordmark } from "./components/Wordmark";
 import {
-  addPdf,
+  addFile,
   cancelGeneration,
   fetchHealth,
   getSavedModelPath,
   pickModelFile,
   reloadModel,
-  removePdf,
   streamChat,
 } from "./lib/inference";
-import type { HealthResponse, Message, Chat, ChatFile } from "./lib/types";
+import { filesOf, isPicture, MOST_ATTACHED, picturesOf, readPicture, staging, type Staged } from "./lib/attach";
+import { forget, forgetLeftovers, keepAfterAll, willForget } from "./lib/forget";
+import type { HealthResponse, Message, Chat } from "./lib/types";
 import { isTauri } from "./lib/types";
 import { CHAT_INSTRUCTIONS, MAX_TOKENS, TEMPERATURE } from "./lib/instructions";
 import { SettingsModal } from "./components/SettingsModal";
 import { FileBrowser } from "./components/FileBrowser";
-import { useAgent } from "./lib/agent";
+import { useAgent, type TaskItem } from "./lib/agent";
 import { useCalmMotion } from "./hooks/useCalmMotion";
+import { useFileDrop } from "./hooks/useFileDrop";
 import { useStill } from "./hooks/useStill";
+import { DropHint } from "./components/DropHint";
 import { getLocalTimeContext } from "./lib/time";
 import { playChime } from "./lib/sound";
 import { useTheme } from "./lib/theme";
 import { useVoice } from "./lib/voice";
+
+/** How long a deleted chat can come back. */
+const UNDO_MS = 10_000;
+
+const titleOf = (text: string) => text.slice(0, 30) + (text.length > 30 ? "..." : "");
+const fileIds = (messages: Message[]) => messages.flatMap((m) => filesOf(m).map((f) => f.id));
 
 function uid() {
   return crypto.randomUUID();
@@ -94,9 +103,11 @@ export default function App() {
     return saved >= 200 && saved <= 480 ? saved : 380;
   });
   const [hereticActive, setHereticActive] = useState(false);
-  const [pendingImage, setPendingImage] = useState<string | null>(null);
-  const [pendingFile, setPendingFile] = useState<Partial<ChatFile> | null>(null);
-  const [fileError, setFileError] = useState("");
+  const [staged, setStaged] = useState<Staged[]>([]);
+  const [notice, setNotice] = useState("");
+  const [deleted, setDeleted] = useState<Chat[]>([]);
+  const [searchNow, setSearchNow] = useState(0);
+  const [forTask, setForTask] = useState<TaskItem[]>([]);
   const [internetEnabled, setInternetEnabled] = useState<boolean>(
     () => localStorage.getItem("internetEnabled") === "true",
   );
@@ -146,24 +157,53 @@ export default function App() {
     setInput(text);
   };
 
-  // Only the newest choice counts: another file, or a click on the cross, may come before it is read.
-  const readingRef = useRef(0);
-  const attachFile = async (file: File | null) => {
-    const turn = ++readingRef.current;
-    if (pendingFile?.id) removePdf(pendingFile.id);
-    setFileError("");
-    setPendingFile(file && { name: file.name });
-    if (!file) return;
-    try {
-      const held = await addPdf(file);
-      if (turn === readingRef.current) setPendingFile(held);
-      else removePdf(held.id);
-    } catch (e) {
-      if (turn !== readingRef.current) return;
-      setPendingFile(null);
-      setFileError(e instanceof Error ? e.message : "Couldn't read this PDF. Try again.");
+  // What is in the message box now. Reading a file takes a while, and it may be taken out or sent before that.
+  const stagedRef = useRef<Staged[]>([]);
+  const changeStaged = (next: Staged[]) => { stagedRef.current = next; setStaged(next); };
+
+  const attach = (files: { name: string; open: () => Promise<File> }[]) => {
+    const room = MOST_ATTACHED - stagedRef.current.length;
+    setNotice(files.length > room ? `One message takes up to ${MOST_ATTACHED} pictures and files. The rest were left out.` : "");
+    for (const { name, open } of files.slice(0, Math.max(0, room))) {
+      const key = uid();
+      changeStaged([...stagedRef.current, { key, name }]);
+      void (async () => {
+        try {
+          const file = await open();
+          let ready: Partial<Staged>;
+          if (isPicture(file)) {
+            if (!health?.multimodal) throw new Error("This model can't look at pictures.");
+            ready = { picture: await readPicture(file) };
+          } else ready = { file: await addFile(file) };
+          if (stagedRef.current.some((s) => s.key === key)) changeStaged(stagedRef.current.map((s) => (s.key === key ? { ...s, ...ready } : s)));
+          else if (ready.file) void forget([ready.file.id]);
+        } catch (e) {
+          if (!stagedRef.current.some((s) => s.key === key)) return;
+          changeStaged(stagedRef.current.filter((s) => s.key !== key));
+          setNotice(`${name}: ${e instanceof Error ? e.message : "Couldn't read this file. Try again."}`);
+        }
+      })();
     }
+    document.getElementById("message-box")?.focus();
   };
+  const attachFiles = (files: File[]) => attach(files.map((f) => ({ name: f.name, open: async () => f })));
+  const detach = (key: string) => {
+    const gone = stagedRef.current.find((s) => s.key === key);
+    changeStaged(stagedRef.current.filter((s) => s.key !== key));
+    setNotice("");
+    if (gone?.file) void forget([gone.file.id]);
+  };
+
+  const dropping = useFileDrop(view !== "voice" && !showSettings && !showFileBrowser, (items) => {
+    if (view === "agent") {
+      setOpenRun(null); // files go to a new task
+      setForTask((had) => [...had, ...items.filter((i) => i.path && !had.some((h) => h.path === i.path)).map(({ name, folder, path }) => ({ name, folder, path: path! }))]);
+      return;
+    }
+    const files = items.filter((i) => !i.folder);
+    if (files.length) attach(files);
+    if (files.length < items.length) setNotice("Chat can't take folders. Drop them on the Agent page instead.");
+  });
 
   const handleInternetToggle = () => {
     setInternetEnabled((prev) => {
@@ -195,7 +235,7 @@ export default function App() {
     if (!unsavedRef.current) return;
     localStorage.setItem(
       "terminal_chats",
-      JSON.stringify(unsavedRef.current, (key, value) => (key === "image" || key === "thoughts" ? undefined : value)),
+      JSON.stringify(unsavedRef.current, (key, value) => (key === "image" || key === "images" || key === "thoughts" ? undefined : value)),
     );
     unsavedRef.current = null;
   }, []);
@@ -353,14 +393,38 @@ export default function App() {
     }));
   };
 
+  // A deleted chat can come back for a moment. Its files go only after that, or at the next start.
   const handleDeleteChat = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    chats.find((c) => c.id === id)?.messages.forEach((m) => m.file && removePdf(m.file.id));
+    const chat = chats.find((c) => c.id === id);
+    if (!chat) return;
+    if (streaming && writingIn.current === id) void handleStop();
     setChats((prev) => prev.filter((c) => c.id !== id));
+    if (chat.messages.length) {
+      willForget(fileIds(chat.messages));
+      setDeleted((prev) => [...prev, chat]);
+    }
     if (activeChatId === id) {
       setActiveChatId(null);
     }
   };
+  useEffect(() => {
+    if (!deleted.length) return;
+    const timer = window.setTimeout(() => {
+      void forget(deleted.flatMap((c) => fileIds(c.messages)));
+      setDeleted([]);
+    }, UNDO_MS);
+    return () => clearTimeout(timer);
+  }, [deleted]);
+  const handleUndoDelete = () => {
+    keepAfterAll(deleted.flatMap((c) => fileIds(c.messages)));
+    setChats((prev) => [...deleted, ...prev]);
+    setDeleted([]);
+  };
+  const engineUp = health !== null;
+  useEffect(() => { if (engineUp) void forgetLeftovers(); }, [engineUp]);
+
+  const handleRename = (id: string, title: string) => setChats((prev) => prev.map((c) => (c.id === id ? { ...c, title } : c)));
 
   const handleToggleFavorite = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -398,67 +462,73 @@ export default function App() {
     return b.createdAt - a.createdAt;
   });
 
-  const handleSend = async () => {
+  const writingIn = useRef<string | null>(null);
+
+  const handleSend = () => {
     const text = input.trim();
-    if ((!text && !pendingImage && !pendingFile) || (pendingFile && !pendingFile.id) || streaming || health?.status !== "ready") return;
-
-    const sentAt = Date.now();
-    const name = text || pendingFile?.name || "Picture";
-    const title = name.slice(0, 30) + (name.length > 30 ? "..." : "");
-
-    // Resolve the chat we're sending into. If there's no active chat — or the
-    // active id is stale (points at a chat that no longer exists) — start a
-    // fresh one so the landing page always becomes a real, saved conversation
-    // that shows up in the history sidebar.
-    const existing = chats.find((c) => c.id === activeChatId);
-    const currentChatId = existing ? existing.id : uid();
-    const history = existing?.messages ?? [];
-
+    if ((!text && !staged.length) || staged.some(staging) || streaming || health?.status !== "ready") return;
+    const pictures = staged.flatMap((s) => s.picture ?? []);
+    const files = staged.flatMap((s) => s.file ?? []);
     const userMsg: Message = {
       id: uid(),
       role: "user",
       content: text,
-      image: pendingImage ?? undefined,
-      file: (pendingFile as ChatFile | null) ?? undefined,
-      createdAt: sentAt,
+      ...(pictures.length && { images: pictures }),
+      ...(files.length && { files }),
+      createdAt: Date.now(),
     };
+    setInput("");
+    changeStaged([]);
+    setNotice("");
+    void ask(activeChat, activeChat?.messages ?? [], userMsg);
+  };
+
+  /** Asks the last question again. The old answer comes back if there is no new one. */
+  const handleRetry = () => {
+    const at = messages.map((m) => m.role).lastIndexOf("user");
+    if (!activeChat || at < 0 || streaming || health?.status !== "ready") return;
+    void ask(activeChat, messages.slice(0, at), messages[at], messages.slice(at + 1));
+  };
+
+  /** Changes a message that was sent, and asks again from there. */
+  const handleEdit = (id: string, text: string) => {
+    const at = messages.findIndex((m) => m.id === id);
+    if (!activeChat || at < 0 || streaming || health?.status !== "ready") return;
+    void forget(fileIds(messages.slice(at + 1)));
+    const old = messages[at];
+    if (at === 0 && activeChat.title === titleOf(old.content) && text) handleRename(activeChat.id, titleOf(text));
+    void ask(activeChat, messages.slice(0, at), { ...old, content: text, createdAt: Date.now() });
+  };
+
+  // The messages are only drawn again when they change, so what they call must stay the same.
+  const latest = useRef({ handleRetry, handleEdit });
+  latest.current = { handleRetry, handleEdit };
+  const retry = useCallback(() => latest.current.handleRetry(), []);
+  const edit = useCallback((id: string, text: string) => latest.current.handleEdit(id, text), []);
+
+  /** Puts a question at the end of a chat, or in a new one, and writes the answer. */
+  const ask = async (chat: Chat | null, history: Message[], userMsg: Message, before: Message[] = []) => {
+    // Without a chat, start one, so the landing page always becomes a saved conversation.
+    const currentChatId = chat?.id ?? uid();
     const assistantMsg: Message = {
       id: uid(),
       role: "assistant",
       content: "",
     };
-
-    if (existing) {
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === currentChatId
-            ? {
-                ...c,
-                title: c.messages.length === 0 ? title : c.title,
-                messages: [...c.messages, userMsg, assistantMsg],
-              }
-            : c
-        )
-      );
+    const asked = [...history, userMsg, assistantMsg];
+    const title = titleOf(userMsg.content || filesOf(userMsg)[0]?.name || (picturesOf(userMsg).length > 1 ? "Pictures" : "Picture"));
+    if (chat) {
+      setChats((prev) => prev.map((c) => (c.id === currentChatId ? { ...c, title: c.messages.length ? c.title : title, messages: asked } : c)));
     } else {
-      const newChat: Chat = {
-        id: currentChatId,
-        title,
-        messages: [userMsg, assistantMsg],
-        createdAt: Date.now(),
-      };
-      setChats((prev) => [newChat, ...prev]);
+      setChats((prev) => [{ id: currentChatId, title, messages: asked, createdAt: Date.now() }, ...prev]);
       setActiveChatId(currentChatId);
     }
+    writingIn.current = currentChatId;
 
     const aloud = spokenRef.current;
     spokenRef.current = false;
     if (voice.state === "speaking") voice.hush();
     else if (voice.state !== "off") voice.cancel();
-    setInput("");
-    setPendingImage(null);
-    setPendingFile(null);
-    setFileError("");
     setStreaming(true);
     jumpToLatest();
 
@@ -516,7 +586,10 @@ export default function App() {
         },
       );
     } catch (err) {
-      if (!(err instanceof DOMException && err.name === "AbortError")) {
+      const stopped = err instanceof DOMException && err.name === "AbortError";
+      if (!stopped && before.length && !assistantSoFar) {
+        setNotice(err instanceof Error ? err.message : "Request failed");
+      } else if (!stopped) {
         setChats((prev) =>
           prev.map((c) =>
             c.id === currentChatId
@@ -540,6 +613,9 @@ export default function App() {
     } finally {
       if (aloud) voice.sayEnd();
       setSearchingQuery(null);
+      if (before.length && !assistantSoFar) {
+        setChats((prev) => prev.map((c) => (c.id === currentChatId ? { ...c, messages: [...history, userMsg, ...before] } : c)));
+      }
       const completedAt = Date.now();
       setChats((prev) =>
         prev.map((c) =>
@@ -556,6 +632,7 @@ export default function App() {
         )
       );
       setStreaming(false);
+      writingIn.current = null;
       abortRef.current = null;
     }
   };
@@ -566,6 +643,32 @@ export default function App() {
     await cancelGeneration();
     setStreaming(false);
   };
+
+  const keys = useRef((_: KeyboardEvent) => {});
+  keys.current = (e) => {
+    if (e.defaultPrevented) return;
+    const key = e.key.toLowerCase();
+    const ctrl = e.ctrlKey && !e.shiftKey && !e.altKey;
+    if (ctrl && (key === "n" || key === "f")) {
+      e.preventDefault(); // WebView2 has its own search bar
+      if (showSettings || showFileBrowser) return;
+      setView("chat");
+      setShowSidebar(key === "f");
+      if (key === "f") setSearchNow((n) => n + 1);
+      else {
+        handleNewChat();
+        requestAnimationFrame(() => document.getElementById("message-box")?.focus());
+      }
+    } else if (key === "escape" && !showSettings && !showFileBrowser && view === "chat") {
+      if (showSidebar) setShowSidebar(false);
+      else if (streaming || voice.state === "speaking") void handleStop();
+    }
+  };
+  useEffect(() => {
+    const press = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
 
   const ready = health?.status === "ready" && !switchingModel;
   const canChat = ready && !streaming;
@@ -637,10 +740,13 @@ export default function App() {
           </p>
         )}
 
+        {dropping && <DropHint text={view === "agent" ? "Drop to give it to the agent" : "Drop to add it to your message"} />}
+
         {view === "voice" ? (
           <VoiceView talk={talk} converse={converse} run={run} agent={agent} ready={ready} installed={health?.voice} onSteps={goAgent} refresh={refreshAgent} />
         ) : view === "agent" ? (
-          <AgentView state={agent} run={run} openRun={openRun} onOpen={setOpenRun} refresh={refreshAgent} />
+          <AgentView state={agent} run={run} openRun={openRun} onOpen={setOpenRun} refresh={refreshAgent}
+            dropped={forTask} onDropped={setForTask} />
         ) : (
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <HistoryPanel
@@ -654,14 +760,18 @@ export default function App() {
               onSelect={openChat}
               onFavorite={handleToggleFavorite}
               onDelete={handleDeleteChat}
+              onRename={handleRename}
+              deleted={deleted}
+              onUndoDelete={handleUndoDelete}
+              searchNow={searchNow}
             />
             <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
               {messages.length === 0 && (
                 <div className="absolute inset-0 overflow-hidden">
                   <div className="absolute left-[64%] top-[36%] max-md:left-[60%] max-md:top-[30%] max-md:scale-75"><OrbitChart /></div>
-                  <div className={`absolute left-[max(1.5rem,5%)] w-[min(500px,72%)] ${pendingFile ? "bottom-40" : "bottom-28"}`}>
+                  <div className={`absolute left-[max(1.5rem,5%)] w-[min(500px,72%)] ${staged.some((s) => s.picture) ? "bottom-52" : staged.length ? "bottom-40" : "bottom-28"}`}>
                     <Wordmark onHereticChange={setHereticActive} />
-                    <p className="rise mt-4 font-serif text-[22px] italic leading-tight" style={{ animationDelay: ".3s" }}>A closed loop, a digital ghost.</p>
+                    {!staged.length && !notice && <p className="rise mt-4 font-serif text-[22px] italic leading-tight" style={{ animationDelay: ".3s" }}>A closed loop, a digital ghost.</p>}
                   </div>
                   <div className="grain" />
                 </div>
@@ -669,10 +779,13 @@ export default function App() {
               <div className={`relative flex min-h-0 flex-1 flex-col ${messages.length ? "" : "pointer-events-none"}`}>
               <main ref={chatBox} className={`min-h-0 flex-1 px-6 py-8 max-md:px-4 ${messages.length ? "overflow-y-auto" : ""}`}>
                 <div ref={chatContent} className="mx-auto flex max-w-3xl flex-col gap-5">
-                  {messages.map((msg) => (
+                  {messages.map((msg, i) => (
                     <ChatMessage
                       key={msg.id}
                       message={msg}
+                      onRetry={canChat && msg.id === lastAssistantId ? retry : undefined}
+                      onEdit={canChat && msg.role === "user" ? edit : undefined}
+                      after={msg.role === "user" ? messages.length - 1 - i : undefined}
                       generationStatus={
                         msg.role === "assistant" && msg.id === lastAssistantId
                           ? streaming ? "generating" : msg.content ? "complete" : undefined
@@ -693,11 +806,10 @@ export default function App() {
                 disabled={!canChat}
                 streaming={streaming}
                 demonic={hereticActive}
-                pendingImage={pendingImage}
-                onImageAttach={setPendingImage}
-                pendingFile={pendingFile}
-                fileError={fileError}
-                onFileAttach={(file) => void attachFile(file)}
+                staged={staged}
+                onAttach={attachFiles}
+                onDetach={detach}
+                notice={notice}
                 multimodal={health?.multimodal ?? false}
                 internetEnabled={internetEnabled}
                 onInternetToggle={handleInternetToggle}

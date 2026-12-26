@@ -1,6 +1,7 @@
 import { API, apiFetch } from "./api";
 import { stampMessage } from "./time";
-import { isTauri, type ChatFile } from "./types";
+import { filesOf, picturesOf } from "./attach";
+import { isTauri, type ChatFile, type Message } from "./types";
 
 export async function fetchHealth() {
   const res = await fetch(`${API}/health`);
@@ -47,16 +48,12 @@ export async function listDirectory(path?: string): Promise<FsListing> {
   return res.json();
 }
 
-/** Hands a PDF to the engine, which reads its text and keeps that on this PC. */
-export async function addPdf(file: File): Promise<ChatFile> {
+/** Hands a file to the engine, which reads its text and keeps that on this PC. */
+export async function addFile(file: File): Promise<ChatFile> {
   const res = await apiFetch(`/chat/files?name=${encodeURIComponent(file.name)}`, { method: "POST", body: file });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't read this PDF. Try again.");
+  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : "Couldn't read this file. Try again.");
   return data;
-}
-
-export function removePdf(id: string) {
-  void apiFetch(`/chat/files/${id}`, { method: "DELETE" }).catch(() => {});
 }
 
 export interface ChatOptions {
@@ -69,30 +66,20 @@ export interface ChatOptions {
 }
 
 export async function streamChat(
-  messages: any[],
+  messages: Message[],
   onToken: (token: string) => void,
   signal?: AbortSignal,
   options: ChatOptions = {},
   onSearching?: (query: string) => void,
   onThinking?: (text: string) => void,
 ) {
-  // Convert user messages that carry an image into OpenAI multimodal content format
-  // so the full history — including images from earlier turns — is re-sent every request.
-  const apiMessages = messages.map((m: any) => {
+  // Pictures go along with every question, so that the model still sees the earlier ones.
+  const apiMessages = messages.map((m) => {
     if (m.role !== "user") return { role: m.role, content: m.content };
     const text = stampMessage(m.content, m.createdAt);
-    const files = m.file ? [m.file.id] : undefined;
-    if (m.image) {
-      return {
-        role: m.role,
-        files,
-        content: [
-          { type: "image_url", image_url: { url: m.image } },
-          { type: "text", text },
-        ],
-      };
-    }
-    return { role: m.role, files, content: text };
+    const files = filesOf(m).map((f) => f.id);
+    const pictures = picturesOf(m).map((url) => ({ type: "image_url", image_url: { url } }));
+    return { role: m.role, files, content: pictures.length ? [...pictures, { type: "text", text }] : text };
   });
   const body: Record<string, unknown> = { messages: apiMessages };
   if (options.system) body.system = options.system;

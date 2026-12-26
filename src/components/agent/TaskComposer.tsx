@@ -1,6 +1,7 @@
-import { useState } from "react";
-import type { AgentState, Level, Repeat, Schedule } from "../../lib/agent";
+import { useEffect, useState } from "react";
+import type { AgentState, Level, Repeat, Schedule, TaskItem } from "../../lib/agent";
 import { api } from "../../lib/api";
+import { CloseGlyph, FileGlyph, FolderGlyph } from "../Glyphs";
 import { FolderPicker } from "./FolderPicker";
 import { LevelPicker } from "./LevelPicker";
 import { TaskOrbit } from "./TaskOrbit";
@@ -25,9 +26,11 @@ interface Props {
   onDone: (runId: string | null) => void;
   onCancelEdit: () => void;
   onOpen: (runId: string) => void;
+  dropped: TaskItem[];
+  onDropped: (items: TaskItem[]) => void;
 }
 
-export function TaskComposer({ state, editing, onDone, onCancelEdit, onOpen }: Props) {
+export function TaskComposer({ state, editing, onDone, onCancelEdit, onOpen, dropped, onDropped }: Props) {
   const [task, setTask] = useState(editing?.task ?? "");
   const [folders, setFolders] = useState(editing?.folders ?? state.settings.folders);
   const [level, setLevel] = useState<Level>(editing?.level ?? state.settings.level);
@@ -38,17 +41,30 @@ export function TaskComposer({ state, editing, onDone, onCancelEdit, onOpen }: P
   const [at, setAt] = useState(() => localInput(editing?.at ? editing.at * 1000 : Date.now() + 3_600_000));
   const [error, setError] = useState("");
   const [sending, setSending] = useState(false);
+  const [kept, setKept] = useState(editing?.files ?? []); // a schedule's own
+  const files = [...kept, ...dropped.map((d) => d.path)];
+
+  // A dropped folder is one to work in, and the task starts there.
+  const newFolders = dropped.filter((d) => d.folder).map((d) => d.path).join("\n");
+  useEffect(() => {
+    const added = newFolders.split("\n").filter(Boolean);
+    if (added.length) setFolders((had) => [...added, ...had.filter((f) => !added.includes(f))]);
+  }, [newFolders]);
+  const takeOut = (item: TaskItem) => {
+    onDropped(dropped.filter((d) => d !== item));
+    if (item.folder) setFolders((had) => { const left = had.filter((f) => f !== item.path); return left.length ? left : state.settings.folders; });
+  };
 
   const submit = async () => {
     setError("");
     setSending(true);
     try {
       if (repeat === "now") {
-        const { id } = await api<{ id: string }>("/agent/runs", "POST", { task, folders, level });
+        const { id } = await api<{ id: string }>("/agent/runs", "POST", { task, folders, level, files });
         onDone(id);
       } else {
         await api("/agent/schedules", "PUT", {
-          id: editing?.id, task, folders, level, repeat, enabled: true, time, day, every, at: new Date(at).getTime() / 1000,
+          id: editing?.id, task, files, folders, level, repeat, enabled: true, time, day, every, at: new Date(at).getTime() / 1000,
         });
         onDone(null);
       }
@@ -71,10 +87,23 @@ export function TaskComposer({ state, editing, onDone, onCancelEdit, onOpen }: P
       <div className="min-w-0 @xl:col-span-2 @6xl:col-span-1">
       <textarea autoFocus value={task} onChange={(e) => setTask(e.target.value)} rows={4} aria-label="Task"
         onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit(); } }}
-        placeholder="Describe the task and what a good result looks like"
+        placeholder={files.length ? "What should I do with this?" : "Describe the task, or drop files and folders here"}
         className={`field rise w-full ${editing ? "mt-7 " : ""} resize-y px-4 py-3 text-[15px] leading-relaxed`} style={{ animationDelay: "60ms" }} />
 
-      {!editing && !task && (
+      {files.length > 0 && (
+        <ul aria-label="Files for this task" className="mt-2 flex max-h-40 flex-wrap gap-2 overflow-y-auto">
+          {[...kept.map((path): TaskItem => ({ path, name: path.split(/[\\/]/).pop() ?? path, folder: false })), ...dropped].map((item) => (
+            <li key={item.path} title={item.path} className="flex h-8 max-w-full items-center gap-2 border border-rule bg-sheet pl-2 text-[13px]">
+              {item.folder ? <FolderGlyph size={15} className="shrink-0 text-ink-3" /> : <FileGlyph size={15} className="shrink-0 text-ink-3" />}
+              <span className="max-w-56 truncate">{item.name}</span>
+              <button type="button" aria-label={`Remove ${item.name}`} onClick={() => (kept.includes(item.path) ? setKept(kept.filter((k) => k !== item.path)) : takeOut(item))}
+                className="flex h-full w-7 items-center justify-center text-ink-3 hover:text-red"><CloseGlyph size={13} /></button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {!editing && !task && !files.length && (
         <div className="fade mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[13px]">
           {IDEAS.map((idea) => (
             <button key={idea.name} type="button" onClick={() => setTask(idea.text)} className="py-1 text-ink-2 underline decoration-rule underline-offset-4 hover:text-red">{idea.name}</button>

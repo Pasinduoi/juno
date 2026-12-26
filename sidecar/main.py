@@ -110,7 +110,7 @@ load_state: dict[str, str | None] = {"status": "idle", "error": None, "model": N
 class ChatMessage(BaseModel):
     role: str
     content: str | list  # list for multimodal content (image_url + text parts)
-    files: list[str] = []  # attached PDFs, by their number
+    files: list[str] = []  # attached files, by their number
 
 
 class ChatRequest(BaseModel):
@@ -329,9 +329,9 @@ async def add_chat_file(request: Request, name: str) -> dict:
     async for chunk in request.stream():
         data += chunk
         if len(data) > chat_extras.MOST_BYTES:
-            raise HTTPException(413, "This PDF is too big. The limit is 60 MB.")
+            raise HTTPException(413, "This file is too big. The limit is 60 MB.")
     try:
-        return await asyncio.get_running_loop().run_in_executor(None, chat_extras.add_pdf, name, bytes(data))
+        return await asyncio.get_running_loop().run_in_executor(None, chat_extras.add_file, name, bytes(data))
     except PageError as exc:
         raise HTTPException(400, str(exc)) from exc
 

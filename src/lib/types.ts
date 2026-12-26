@@ -2,9 +2,12 @@ export interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
-  /** Base64 data URL of an attached image (display only — stripped from localStorage). */
+  /** Attached pictures as data URLs (this session only — stripped from localStorage). */
+  images?: string[];
+  /** Attached files. The engine keeps their text, on this PC. */
+  files?: ChatFile[];
+  /** The same in older chats, which had one of each. Read them with picturesOf and filesOf. */
   image?: string;
-  /** An attached PDF. The engine keeps its text, on this PC. */
   file?: ChatFile;
   /** Unix ms from the user's machine when the message was sent/completed. */
   createdAt?: number;
@@ -14,7 +17,14 @@ export interface Message {
   thoughtFor?: number;
 }
 
-export interface ChatFile { id: string; name: string; pages: number }
+export interface ChatFile {
+  id: string;
+  name: string;
+  /** How many pages, or sheets of a spreadsheet. */
+  pages: number;
+  /** "part" is a file without pages. PDFs in older chats have none. */
+  unit?: "page" | "sheet" | "part";
+}
 
 export interface HealthResponse {
   status: "idle" | "loading" | "ready" | "error";

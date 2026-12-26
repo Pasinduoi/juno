@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { VoiceControls } from "../lib/voice";
 import { Mascot, type MascotState } from "./Mascot";
-import type { ChatFile } from "../lib/types";
+import { sizeOf, staging, type Staged } from "../lib/attach";
 import { ClipGlyph, CloseGlyph, FileGlyph, GlobeGlyph, MicGlyph, ThinkGlyph } from "./Glyphs";
 
 interface ChatInputProps {
@@ -12,15 +12,12 @@ interface ChatInputProps {
   disabled: boolean;
   streaming: boolean;
   demonic?: boolean;
-  /** Base64 data URL of an image staged for the next message. */
-  pendingImage?: string | null;
-  /** Called with a data URL when the user picks an image, or null to clear. */
-  onImageAttach?: (dataUrl: string | null) => void;
-  /** A PDF staged for the next message; a name alone while it is being read. */
-  pendingFile?: Partial<ChatFile> | null;
-  fileError?: string;
-  /** Called with a PDF the user picks, or null to clear. */
-  onFileAttach?: (file: File | null) => void;
+  /** Pictures and files for the next message. */
+  staged: Staged[];
+  onAttach: (files: File[]) => void;
+  onDetach: (key: string) => void;
+  /** Something that went wrong, for the user. */
+  notice?: string;
   /** Whether the active model supports vision input. */
   multimodal?: boolean;
   /** Whether internet search is currently enabled. */
@@ -44,11 +41,10 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   disabled,
   streaming,
   demonic = false,
-  pendingImage = null,
-  onImageAttach,
-  pendingFile = null,
-  fileError = "",
-  onFileAttach,
+  staged,
+  onAttach,
+  onDetach,
+  notice = "",
   multimodal = false,
   internetEnabled = false,
   onInternetToggle,
@@ -77,20 +73,16 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   }, [voiceState]);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.type === "application/pdf" || /\.pdf$/i.test(file.name)) {
-      onFileAttach?.(file);
-      e.target.value = "";
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      onImageAttach?.(reader.result as string);
-    };
-    reader.readAsDataURL(file);
-    // Reset so the same file can be re-selected
-    e.target.value = "";
+    onAttach([...(e.target.files ?? [])]);
+    e.target.value = ""; // so the same file can be chosen again
+  };
+
+  // Excel and Word put a picture beside the words they copy. Then the words are meant.
+  const handlePaste = (e: React.ClipboardEvent) => {
+    const files = [...e.clipboardData.files];
+    if (!files.length || e.clipboardData.types.includes("text/plain")) return;
+    e.preventDefault();
+    onAttach(files);
   };
 
   const mascotState: MascotState = demonic
@@ -144,21 +136,24 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             )}
           </p>
         )}
-        {fileError && <p role="alert" className="rise mb-2 text-[13px] text-red-deep">{fileError}</p>}
-        {pendingFile && (
-          <p className="rise mb-2 flex w-fit max-w-full items-center gap-2 border border-ink bg-sheet py-1.5 pl-3 pr-1.5 text-[13px]" role="status">
-            {pendingFile.id ? <FileGlyph size={16} /> : <span className="orbiter"><i /></span>}
-            <span className="min-w-0 truncate font-semibold">{pendingFile.name}</span>
-            <span className="shrink-0 text-ink-3">{pendingFile.id ? `${pendingFile.pages} page${pendingFile.pages === 1 ? "" : "s"}` : "Reading"}</span>
-            <button type="button" onClick={() => onFileAttach?.(null)} aria-label="Remove PDF" className="flex h-6 w-6 shrink-0 items-center justify-center hover:text-red"><CloseGlyph size={12} /></button>
-          </p>
-        )}
-        {pendingImage && (
-          <div className="rise relative mb-2 inline-block">
-            <img src={pendingImage} alt="Attached" className="h-20 w-20 border border-ink object-cover" />
-            <button type="button" onClick={() => onImageAttach?.(null)} aria-label="Remove picture"
-              className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center bg-ink text-paper hover:bg-red"><CloseGlyph size={12} /></button>
-          </div>
+        {notice && <p role="alert" className="rise mb-2 text-[13px] text-red-deep">{notice}</p>}
+        {staged.length > 0 && (
+          <ul aria-label="Attached" className="mb-2 flex max-h-44 flex-wrap items-end gap-2 overflow-y-auto pr-2 pt-2">
+            {staged.map((s) => s.picture ? (
+              <li key={s.key} className="rise relative">
+                <img src={s.picture} alt={s.name} title={s.name} className="h-20 w-20 border border-ink object-cover" />
+                <button type="button" onClick={() => onDetach(s.key)} aria-label={`Remove ${s.name}`}
+                  className="absolute -right-2 -top-2 flex h-6 w-6 items-center justify-center bg-ink text-paper hover:bg-red"><CloseGlyph size={12} /></button>
+              </li>
+            ) : (
+              <li key={s.key} className="rise flex max-w-full items-center gap-2 border border-ink bg-sheet py-1.5 pl-3 pr-1.5 text-[13px]">
+                {s.file ? <FileGlyph size={16} className="shrink-0" /> : <span className="orbiter"><i /></span>}
+                <span className="min-w-0 max-w-64 truncate font-semibold" title={s.name}>{s.name}</span>
+                {(!s.file || sizeOf(s.file)) && <span className="shrink-0 text-ink-3">{s.file ? sizeOf(s.file) : "Reading"}</span>}
+                <button type="button" onClick={() => onDetach(s.key)} aria-label={`Remove ${s.name}`} className="flex h-6 w-6 shrink-0 items-center justify-center hover:text-red"><CloseGlyph size={12} /></button>
+              </li>
+            ))}
+          </ul>
         )}
 
         <div className="flex items-end gap-1 border border-ink-3 bg-sheet p-1.5 transition-colors focus-within:border-ink">
@@ -168,15 +163,17 @@ export const ChatInput: React.FC<ChatInputProps> = ({
             value={value}
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            id="message-box"
             aria-label="Message"
             placeholder="Message Juno"
             className="min-w-0 flex-1 resize-none bg-transparent px-1 py-1.5 text-[15px] leading-6 text-ink placeholder:text-ink-3 disabled:opacity-50"
             rows={1}
             disabled={locked}
           />
-          <input ref={fileInputRef} type="file" accept={multimodal ? "image/*,.pdf" : ".pdf"} className="hidden" onChange={handleFileChange} />
-          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={locked} title={multimodal ? "Attach a picture or PDF" : "Attach a PDF"} aria-label={multimodal ? "Attach a picture or PDF" : "Attach a PDF"}
-            className={`icon-btn ${pendingImage || pendingFile ? "text-red" : ""}`}><ClipGlyph /></button>
+          <input ref={fileInputRef} type="file" multiple className="hidden" onChange={handleFileChange} />
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={locked} title={multimodal ? "Attach pictures or files. You can also drop or paste them" : "Attach files. You can also drop or paste them"} aria-label="Attach"
+            className={`icon-btn ${staged.length ? "text-red" : ""}`}><ClipGlyph /></button>
           {voice && (
             <button type="button" onClick={voiceState === "listening" ? voice.finish : voice.listen} disabled={locked || voiceState === "starting" || voiceState === "transcribing"}
               aria-pressed={voiceState === "listening"} aria-label="Speak" title={voiceState === "listening" ? "Done speaking" : "Speak your message. You can check it before sending"}
@@ -191,7 +188,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           {streaming ? (
             <button type="button" onClick={onStop} className="btn bg-red border-red">Stop</button>
           ) : (
-            <button type="button" onClick={onSend} disabled={disabled || Boolean(pendingFile && !pendingFile.id) || (!value.trim() && !pendingImage && !pendingFile)} className="btn">Send</button>
+            <button type="button" onClick={onSend} disabled={disabled || staged.some(staging) || (!value.trim() && !staged.length)} className="btn">Send</button>
           )}
         </div>
       </div>

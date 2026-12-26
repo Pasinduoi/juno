@@ -35,6 +35,12 @@ Code: `sidecar/agent*.py`, `sidecar/agent_extension.ts`, `src/components/agent`.
 
 A finished task lists the files it wrote, moved or put in the Recycle Bin, with **Undo changes**. Files that changed again afterwards are left alone unless you insist, and what Undo replaces is copied too. When you delete a task you can still undo it for 30 days, in Settings, Agent. What commands and apps changed can't be undone. Code: `sidecar/undo.py`.
 
+Click a file in that list to open it, or the folder beside it to see where it is. Programs and scripts are never run from there: code opens in Notepad, and anything else is only shown in its folder.
+
+### Dropping files on a task
+
+Drop files or folders on the Agent page and say what to do with them ("sort these", "summarise this"). A folder becomes one that the task may work in. With up to five files, their text goes along with the task. Files that may hold keys or passwords are refused. Code: `sidecar/agent_files.py`.
+
 ### Long pages
 
 The agent reads web pages and PDFs on the web in parts of 10,000 characters, or asks for the places with certain words. Code: `sidecar/webpages.py`. Tests for this, Undo and the chat: `sidecar/test_undo_pages.py`.
@@ -42,7 +48,10 @@ The agent reads web pages and PDFs on the web in parts of 10,000 characters, or 
 ## Chat
 
 - It knows the facts in Juno's memory, but only the agent and Voice save new ones.
-- The paperclip takes a PDF. A short one is read whole; of a long one it gets the beginning and the pages that fit your question. The text stays in `~/.juno/chat-files` until you delete the chat. Scanned PDFs without text don't work.
+- Drop files anywhere on the page, paste them, or use the paperclip: up to 8 pictures and files in one message. It reads PDF, Word (.docx), Excel (.xlsx), and text or code of any kind (`sidecar/documents.py`). Short files are read whole; of long ones it gets the beginning and the pieces that fit your question. The text stays in `~/.juno/chat-files` until you delete the chat. Pictures are only kept until Juno closes. Scanned PDFs without text and old .doc and .xls files don't work.
+- Copy an answer, your own message or a block of code with the small buttons that show when you point at it. The faint arrow under the last answer asks again. The pencil under your message changes it and asks again from there; what came after it goes.
+- Rename a chat with the pencil in the list. A deleted chat can come back for 10 seconds.
+- Ctrl+N starts a new chat, Ctrl+F searches your chats, Esc stops an answer.
 - With web search on (the globe), it reads the best pages, and pages you link to.
 - The chat list has a search box for all your old messages.
 

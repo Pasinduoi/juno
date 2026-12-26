@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { describeSchedule, formatWhen, isLive, type AgentState, type Run, type RunSummary, type Schedule } from "../../lib/agent";
+import { describeSchedule, formatWhen, isLive, type AgentState, type Run, type TaskItem, type RunSummary, type Schedule } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { CloseGlyph, PlusGlyph } from "../Glyphs";
 import { RunView } from "./RunView";
@@ -12,6 +12,9 @@ interface Props {
   openRun: string | null;
   onOpen: (id: string | null) => void;
   refresh: () => void;
+  /** Files and folders for the next task. */
+  dropped: TaskItem[];
+  onDropped: (items: TaskItem[]) => void;
 }
 
 function RemoveButton({ label, onClick, className = "" }: { label: string; onClick: () => void; className?: string }) {
@@ -38,7 +41,7 @@ function RunRow({ run, open, onOpen, onDelete }: { run: RunSummary; open: boolea
   );
 }
 
-export function AgentView({ state, run, openRun, onOpen, refresh }: Props) {
+export function AgentView({ state, run, openRun, onOpen, refresh, dropped, onDropped }: Props) {
   const [editing, setEditing] = useState<Schedule | null>(null);
   const [form, setForm] = useState(0); // a new key gives a fresh form
   const [error, setError] = useState("");
@@ -51,7 +54,7 @@ export function AgentView({ state, run, openRun, onOpen, refresh }: Props) {
     setError("");
     try { await call; refresh(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work. Try again."); }
   };
-  const fresh = (schedule: Schedule | null) => { setEditing(schedule); setForm((n) => n + 1); onOpen(null); };
+  const fresh = (schedule: Schedule | null) => { setEditing(schedule); setForm((n) => n + 1); onOpen(null); onDropped([]); };
   const live = state.runs.filter((r) => isLive(r.status)).sort((a, b) => Number(b.status === "waiting") - Number(a.status === "waiting"));
   const past = state.runs.filter((r) => !isLive(r.status));
 
@@ -96,8 +99,8 @@ export function AgentView({ state, run, openRun, onOpen, refresh }: Props) {
       <section className="@container relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         {openRun
           ? run && <RunView key={run.id} run={run} onChanged={refresh} onDeleted={() => { onOpen(null); refresh(); }} />
-          : <TaskComposer key={form} state={state} editing={editing} onCancelEdit={() => fresh(null)} onOpen={onOpen}
-              onDone={(id) => { setEditing(null); setForm((n) => n + 1); refresh(); if (id) onOpen(id); }} />}
+          : <TaskComposer key={form} state={state} editing={editing} onCancelEdit={() => fresh(null)} onOpen={onOpen} dropped={dropped} onDropped={onDropped}
+              onDone={(id) => { setEditing(null); onDropped([]); setForm((n) => n + 1); refresh(); if (id) onOpen(id); }} />}
       </section>
     </div>
   );

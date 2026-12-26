@@ -7,6 +7,7 @@ from collections.abc import Callable
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import agent_files
 from agent import manager
 
 router = APIRouter(prefix="/agent")
@@ -16,6 +17,7 @@ class NewRun(BaseModel):
     task: str
     folders: list[str] | None = None
     level: str | None = None
+    files: list[str] = []  # dropped on the task
 
 
 class Reply(BaseModel):
@@ -24,6 +26,11 @@ class Reply(BaseModel):
 
 class Undo(BaseModel):
     force: bool = False  # also files that changed after the task
+
+
+class OpenFile(BaseModel):
+    index: int  # in the task's list of changes
+    show: bool = False  # in its folder
 
 
 class Decision(BaseModel):
@@ -40,9 +47,9 @@ class MemorySettings(BaseModel):
     saving: bool
 
 
-def _try(action: Callable, *args):
+def _try(action: Callable, *args, **named):
     try:
-        return action(*args)
+        return action(*args, **named)
     except KeyError as exc:
         raise HTTPException(404, "That no longer exists.") from exc
     except (ValueError, TypeError) as exc:
@@ -61,7 +68,7 @@ def run(run_id: str) -> dict:
 
 @router.post("/runs")
 def add(body: NewRun) -> dict:
-    return {"id": _try(manager.add, body.task, body.folders, body.level)["id"]}
+    return {"id": _try(manager.add, body.task, body.folders, body.level, files=body.files)["id"]}
 
 
 @router.post("/runs/{run_id}/reply")
@@ -91,6 +98,11 @@ def delete(run_id: str) -> dict:
 @router.post("/runs/{run_id}/undo")
 def undo(run_id: str, body: Undo) -> dict:
     return _try(manager.undo, run_id, body.force)
+
+
+@router.post("/runs/{run_id}/open")
+def open_file(run_id: str, body: OpenFile) -> dict:
+    return _try(lambda: agent_files.open_change(manager.runs[run_id].data, body.index, body.show))
 
 
 @router.delete("/kept/{run_id}")

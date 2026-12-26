@@ -1,3 +1,6 @@
+mod dropped;
+mod place;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -6,7 +9,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::window::Color;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, State, WebviewEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
@@ -154,6 +157,7 @@ async fn orb_size(app: tauri::AppHandle, wide: bool) {
 
 fn open_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        place::opening(&window);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -361,10 +365,20 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .manage(SidecarState::default())
         .manage(Token(new_token()))
-        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme, show_orb, orb_size, show_main, background, set_background])
+        .manage(dropped::Dropped::default())
+        .invoke_handler(tauri::generate_handler![restart_sidecar, sidecar_token, remember_theme, show_orb, orb_size, show_main, background, set_background, dropped::dropped, dropped::read_dropped])
         .on_window_event(|window, event| {
-            let WindowEvent::CloseRequested { api, .. } = event else { return };
-            if window.label() == "main" {
+            if window.label() != "main" {
+                return;
+            }
+            match event {
+                WindowEvent::DragDrop(event) => dropped::note(window.app_handle(), event),
+                // Also when it loses the focus, because Windows can end Juno without closing it.
+                WindowEvent::Focused(false) => place::save(window.app_handle()),
+                _ => {}
+            }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                place::save(window.app_handle());
                 // Without a tray icon there would be no way back to a hidden window.
                 let app = window.app_handle();
                 if !QUITTING.load(Ordering::SeqCst) && stays_open(app) && app.tray_by_id("juno").is_some() {
@@ -382,6 +396,11 @@ pub fn run() {
                 });
             }
         })
+        .on_webview_event(|webview, event| {
+            if let WebviewEvent::DragDrop(event) = event {
+                dropped::note(webview.app_handle(), event);
+            }
+        })
         .setup(|app| {
             let args: Vec<String> = std::env::args().collect();
             if args.iter().any(|a| a == QUIT) {
@@ -393,6 +412,7 @@ pub fn run() {
             if dark_marker(app.handle()).is_some_and(|marker| marker.exists()) {
                 paint_window(app.handle(), true);
             }
+            place::restore(app.handle());
             if !args.iter().any(|a| a == HIDDEN) || app.tray_by_id("juno").is_none() {
                 open_window(app.handle());
             }

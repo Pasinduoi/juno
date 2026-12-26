@@ -1,4 +1,5 @@
-import type { Chat } from "./types";
+import { filesOf } from "./attach";
+import type { Chat, Message } from "./types";
 
 export interface Hit { message: string; before: string; word: string; after: string }
 export interface Found { chat: Chat; hit?: Hit }
@@ -9,6 +10,8 @@ const plain = (text: string) => Array.from(text, (c) => {
   return bare.length === c.length ? bare : c;
 }).join("");
 
+const wordsOf = (m: Message) => [m.content, ...filesOf(m).map((f) => f.name)].join("\n");
+
 /** The chats that have every word, in their title or one of their messages, with the newest place. */
 export function searchChats(chats: Chat[], wanted: string): Found[] {
   const phrase = plain(wanted.trim());
@@ -17,7 +20,7 @@ export function searchChats(chats: Chat[], wanted: string): Found[] {
   const found: Found[] = [];
   for (const chat of chats) {
     const title = plain(chat.title);
-    const texts = chat.messages.map((m) => plain(`${m.content}\n${m.file?.name ?? ""}`));
+    const texts = chat.messages.map((m) => plain(wordsOf(m)));
     if (!words.every((w) => title.includes(w) || texts.some((t) => t.includes(w)))) continue;
     // The message with the exact words, or else with the most of them.
     let best = -1, most = 0;
@@ -29,7 +32,7 @@ export function searchChats(chats: Chat[], wanted: string): Found[] {
     const message = chat.messages[best];
     const word = texts[best].includes(phrase) ? phrase : words.find((w) => texts[best].includes(w))!;
     const at = texts[best].indexOf(word);
-    const text = `${message.content}\n${message.file?.name ?? ""}`;
+    const text = wordsOf(message);
     const from = Math.max(0, at - 40);
     found.push({ chat, hit: {
       message: message.id, before: (from ? "…" : "") + text.slice(from, at), word: text.slice(at, at + word.length),

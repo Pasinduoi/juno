@@ -27,6 +27,7 @@ from pathlib import Path
 
 import engine
 import memory_review as review
+import agent_files
 import undo
 from agent_policy import HOME, LEVELS, Context, PathError, check_folder, judge, resolve, spoken_question
 from agent_desktop import APP_TOOLS
@@ -304,6 +305,10 @@ class Run:
             message = f"(It is now {now}.)\n\n{self.with_memory(message)}"
         else:
             message = self.with_memory(message)
+        # Last, so that words in a file never bring up a memory or an address to open.
+        if self.data.get("files") and not self.data.get("handed"):
+            self.data["handed"] = True
+            message += "\n\n" + agent_files.told(self.data["files"], self.data["task"])
         threading.Thread(target=self._send_when_ready, args=(message,), daemon=True).start()
 
     def with_memory(self, message: str) -> str:
@@ -947,7 +952,7 @@ class Manager:
                 previous = self.runs.get(item.get("last_run", ""))
                 if previous and previous.data["status"] in (*LIVE, "queued"):
                     continue  # the last one hasn't finished
-                run = self.add(item["task"], item["folders"], item["level"], schedule=item["id"], late=late)
+                run = self.add(item["task"], item["folders"], item["level"], schedule=item["id"], late=late, files=item.get("files"))
                 item["last_run"] = run["id"]
             if changed:
                 self._save_schedules()
@@ -972,9 +977,11 @@ class Manager:
         return task[:20000], checked, level
 
     def add(self, task: str, folders: list[str] | None = None, level: str | None = None,
-            schedule: str = "", late: bool = False, voice: bool = False) -> dict:
+            schedule: str = "", late: bool = False, voice: bool = False, files: list[str] | None = None) -> dict:
         self.needed()
         task, folders, level = self.check(task, folders, level)
+        if not schedule:  # a schedule's files were checked when it was saved, and may be gone by now
+            files = agent_files.check(files)
         if not schedule:
             LAMPS.wake(task)
         run = None
@@ -984,6 +991,8 @@ class Manager:
         run = run or Run(self, self._new(task, folders, level, schedule, voice))
         data = run.data
         data.update(task=task, message=task)
+        if files:
+            data["files"] = files
         if late:
             run.step("note", text="Started late because Juno was closed or the PC was asleep.")
         with self.lock:
@@ -1108,6 +1117,8 @@ class Manager:
         repeat = item.get("repeat")
         clean = {"id": item.get("id") or uuid.uuid4().hex, "task": task, "folders": folders, "level": level,
                  "repeat": repeat, "enabled": bool(item.get("enabled", True))}
+        if item.get("files"):
+            clean["files"] = agent_files.check(item["files"]) if clean["enabled"] else [str(f) for f in item["files"]]
         if repeat == "once":
             clean["at"] = float(item["at"])
         elif repeat == "hours":
@@ -1145,7 +1156,7 @@ class Manager:
 
     def state(self) -> dict:
         with self.lock:
-            hidden = ("steps", "changed", "message", "memory", "recalled", "look_back", "reviewed", "undid")
+            hidden = ("steps", "changed", "message", "memory", "recalled", "look_back", "reviewed", "undid", "handed")
             runs = [{k: v for k, v in r.data.items() if k not in hidden}
                     | {"last": next((s.get("target") or s.get("text", "") for s in reversed(r.data["steps"])), "")[:160]}
                     for r in self.runs.values()]

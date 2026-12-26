@@ -82,6 +82,11 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
                 {LEVELS[run.level].name} · {run.folders.map((f) => f.split(/[\\/]/).pop()).join(", ")} · {formatWhen(run.started ?? run.created)}
                 {run.finished && run.started ? ` · took ${Math.max(1, Math.round((run.finished - run.started) / 60))} min` : ""}
               </p>
+              {run.files && (
+                <p className="note mt-1 break-words" title={run.files.join("\n")}>
+                  With {run.files.slice(0, 6).map((f) => f.split(/[\\/]/).pop()).join(", ")}{run.files.length > 6 ? ` and ${run.files.length - 6} more` : ""}
+                </p>
+              )}
             </div>
             {live
               ? <button type="button" onClick={() => act(api(`/agent/runs/${run.id}/stop`, "POST"))} className="btn btn-line shrink-0">Stop</button>
