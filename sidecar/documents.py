@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from pathlib import PurePosixPath
 from xml.etree import ElementTree
 
+import pdf_pictures
 from webpages import PageError, number_pages, pdf_pages, tidy
 
 _PART = 3000  # characters
@@ -21,11 +22,16 @@ _MAX_UNPACKED = 150_000_000  # a small zip can hold something enormous
 _MAX_CELLS = 400_000
 
 
-def read(name: str, data: bytes) -> dict:
-    """{"unit", "count", "pages", "labels"}: its text in parts. Raises PageError, with words for the user."""
+def read(name: str, data: bytes, see: bool = False) -> dict:
+    """{"unit", "count", "pages", "labels"}: its text in parts. With see, a PDF also gets "pictures",
+    a JPEG by page number. Raises PageError, with words for the user."""
     if data.lstrip()[:5] == b"%PDF-" or name.lower().endswith(".pdf"):
-        pages = pdf_pages(data)
-        return _held("page", len(pages), pages, [f"Page {i}" for i in range(1, len(pages) + 1)])
+        pages = pdf_pages(data, scans=see)
+        pictures = pdf_pictures.draw(data, pdf_pictures.worth_seeing(data, pages)) if see else {}
+        if not pictures and not any(pages):
+            raise PageError("This PDF has no text in it, and Juno couldn't make pictures of its pages.")
+        held = _held("page", len(pages), pages, [f"Page {i}" for i in range(1, len(pages) + 1)], empty=bool(pictures))
+        return {**held, "pictures": pictures} if pictures else held
     if data[:4] == b"\xd0\xcf\x11\xe0":
         raise PageError("This is an old Office file, or one with a password. Save it as .docx or .xlsx without a password, then try again.")
     if data[:4] == b"PK\x03\x04":
@@ -44,8 +50,8 @@ def whole(held: dict) -> str:
     return "\n\n".join(f"[{label}]\n{text}" for label, text in zip(held["labels"], held["pages"]))
 
 
-def _held(unit: str, count: int, pages: list[str], labels: list[str]) -> dict:
-    if not any(p.strip() for p in pages):
+def _held(unit: str, count: int, pages: list[str], labels: list[str], empty: bool = False) -> dict:
+    if not empty and not any(p.strip() for p in pages):
         raise PageError("There is no text in this file.")
     # A file must not look as if it ended early, with the user's words after it.
     pages = [p.replace("[End of the ", "(End of the ") for p in pages]

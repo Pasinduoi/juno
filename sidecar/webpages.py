@@ -126,8 +126,8 @@ class Page:
         return pieces or [""]
 
 
-def pdf_pages(data: bytes) -> list[str]:
-    """The text of each page."""
+def pdf_pages(data: bytes, scans: bool = False) -> list[str]:
+    """The text of each page. With scans, a PDF without any text is fine too."""
     from pypdf import PdfReader  # noqa: PLC0415 - only when it's needed
     from pypdf.errors import DependencyError, PyPdfError  # noqa: PLC0415
     try:
@@ -143,7 +143,7 @@ def pdf_pages(data: bytes) -> list[str]:
         raise PageError("This PDF is locked in a way Juno can't open.") from exc
     except (PyPdfError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, OSError) as exc:
         raise PageError("This PDF is damaged and can't be read.") from exc
-    if not any(pages):
+    if not any(pages) and not (scans and pages):
         raise PageError("This PDF has no text in it. It probably holds scanned pictures.")
     return pages
 

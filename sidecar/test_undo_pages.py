@@ -2,12 +2,14 @@
 Run: .venv\\Scripts\\python.exe sidecar\\test_undo_pages.py"""
 
 import io
+import json
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).parent))
 sys.modules["llama_cpp"] = None
@@ -268,7 +270,7 @@ class ChatTest(unittest.TestCase):
     def test_long_pdf_gives_what_fits_the_question(self):
         pages = [f"Chapter {i}. " + "Rain fell on the old town and nobody minded much. " * 40 for i in range(1, 80)]
         pages[56] += "The deposit is returned within 19 days."
-        old, documents.pdf_pages = documents.pdf_pages, lambda data: pages
+        old, documents.pdf_pages = documents.pdf_pages, lambda data, scans=False: pages
         self.addCleanup(setattr, documents, "pdf_pages", old)
         held = chat_extras.add_file("Lease.pdf", b"")
         _, _, messages = self.ask({"role": "user", "content": "Read this", "files": [held["id"]]}, {"role": "assistant", "content": "ok"},
@@ -283,6 +285,49 @@ class ChatTest(unittest.TestCase):
             text = self.ask({"role": "user", "content": asked, "files": [held["id"]]})[2][0]["content"]
             self.assertTrue(all(any(f"Chapter {n}." in text for n in range(at, at + 5)) for at in (2, 20, 40, 60, 74)), asked)
             self.assertLess(len(text), chat_extras.ROOM)
+
+    def test_pdf_pages_as_pictures(self):
+        pdf = make_pdf("Pay in April", "Total 512 pounds, see page 9")
+        held = chat_extras.add_file("Pay.pdf", pdf, see=True)
+        self.assertEqual(len(list(chat_extras.FILES.glob(f"{held['id']}-*.jpg"))), 2)
+        first = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "mine"}}, {"type": "text", "text": "What is it?"}], "files": [held["id"]]}
+        plain = self.ask(json.loads(json.dumps(first)))[2][0]["content"]
+        self.assertEqual(len(plain), 2)  # a model without eyes gets no pictures
+        messages = [json.loads(json.dumps(first)), {"role": "assistant", "content": "Pay"}, {"role": "user", "content": "Sure?"}]
+        chat_extras.prepare(messages, "", self.memory, True)
+        content = messages[0]["content"]
+        self.assertEqual([p["type"] for p in content], ["image_url"] * 3 + ["text"])
+        self.assertTrue(content[0]["image_url"]["url"].startswith("data:image/jpeg;base64,/9j/"))
+        self.assertIn("in this order: 1, 2.", content[3]["text"])
+        self.assertTrue(content[3]["text"].endswith("What is it?"))
+        self.assertEqual(messages[2]["content"], "Sure?")
+        chat_extras.remove_file(held["id"])
+        self.assertEqual(list(chat_extras.FILES.iterdir()), [])
+
+    def test_scanned_pdf(self):
+        pdf = make_pdf(*[""] * 14)
+        with self.assertRaises(PageError):
+            chat_extras.add_file("Scan.pdf", pdf)
+        held = chat_extras.add_file("Scan.pdf", pdf, see=True)
+        messages = [{"role": "user", "content": "Read it", "files": [held["id"]]}, {"role": "assistant", "content": "ok"},
+                    {"role": "user", "content": "And page 9?"}]
+        chat_extras.prepare(messages, "", self.memory, True)
+        text = messages[0]["content"][-1]["text"]
+        self.assertIn("in this order: 1, 2, 3, 4.", text)
+        self.assertIn("don't see now: 5, 6, 7, 8, 9, 10, 11, 12.", text)
+        self.assertIn("can't see: 13, 14.", text)
+        self.assertIn("in this order: 9.", messages[2]["content"][-1]["text"])
+        self.assertEqual(len(messages[2]["content"]), 2)
+
+    def test_no_pictures_still_reads_the_text(self):
+        for broken in (FileNotFoundError(), documents.pdf_pictures.subprocess.TimeoutExpired("x", 1)):
+            with mock.patch.object(documents.pdf_pictures.subprocess, "run", side_effect=broken):
+                held = chat_extras.add_file("Pay.pdf", make_pdf("Pay in April"), see=True)
+                with self.assertRaises(PageError):
+                    chat_extras.add_file("Scan.pdf", make_pdf(""), see=True)
+            messages = [{"role": "user", "content": "x", "files": [held["id"]]}]
+            chat_extras.prepare(messages, "", self.memory, True)
+            self.assertIn("Pay in April", messages[0]["content"])
 
     def test_other_files(self):
         held = chat_extras.add_file("notes.py", b"def total():\n    return 4\n")

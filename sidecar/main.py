@@ -331,7 +331,7 @@ async def add_chat_file(request: Request, name: str) -> dict:
         if len(data) > chat_extras.MOST_BYTES:
             raise HTTPException(413, "This file is too big. The limit is 60 MB.")
     try:
-        return await asyncio.get_running_loop().run_in_executor(None, chat_extras.add_file, name, bytes(data))
+        return await asyncio.get_running_loop().run_in_executor(None, chat_extras.add_file, name, bytes(data), engine.is_multimodal())
     except PageError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -361,7 +361,7 @@ async def chat(request: ChatRequest) -> StreamingResponse:
 
     agent_manager.needed()
     messages = [m.model_dump() for m in request.messages]
-    system, question = chat_extras.prepare(messages, request.system, agent_manager.memory)
+    system, question = chat_extras.prepare(messages, request.system, agent_manager.memory, engine.is_multimodal())
     temperature = request.temperature
     max_tokens = request.max_tokens
     internet_enabled = request.internet_enabled
