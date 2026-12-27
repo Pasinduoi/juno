@@ -36,6 +36,7 @@ from lamps import LAMPS
 from llama_server import LlamaServer, kill_with_parent, release_children
 from memory import Memory, Refused, own_sentence
 from reminders import Reminders
+from screen_border import BORDER
 
 DATA = HOME / ".juno" / "agent"
 RUNS, SESSIONS, BACKUPS, PI_CONFIG = (DATA / n for n in ("runs", "sessions", "originals", "pi"))
@@ -598,7 +599,9 @@ class Run:
                 answer = self._gate(payload)
             elif event.get("title") == "juno:tool":
                 try:
+                    self._mark_screen(payload["tool"])
                     result = self._memory(payload["input"]) if payload["tool"] == "memory" else run_tool(self.ctx, payload["tool"], payload["input"])
+                    self._mark_screen(payload["tool"])
                     self._note_change(payload["tool"], payload["input"])
                     answer = result if isinstance(result, dict) else {"text": result}
                 except (ToolError, PathError, OSError, KeyError, ValueError) as exc:
@@ -610,6 +613,11 @@ class Run:
             print(f"Agent request failed: {exc!r}", file=sys.stderr)
             reply = {"cancelled": True}
         self.send({"type": "extension_ui_response", "id": event.get("id"), **reply})
+
+    def _mark_screen(self, tool: str) -> None:
+        """Shows on which screen it is using an app, until the task ends or waits for the user."""
+        if tool in APP_TOOLS and not self._stopping:
+            BORDER.show(self.ctx.desktop.hwnd, self)
 
     def _gate(self, call: dict) -> dict:
         tool, args = str(call.get("tool")), call.get("input") or {}
@@ -663,6 +671,7 @@ class Run:
             self._pending[approval["id"]] = waiter
             self.data["approvals"].append(approval)
             self.data["status"] = "waiting"
+        BORDER.hide(self)  # it's the user's turn
         self.touch()
         self.manager.tell(self.data["id"], "ask", f"{approval['id']}\n{question}")
         waiter["event"].wait()
@@ -705,6 +714,7 @@ class Run:
 
     def stop(self, status: str = "stopped") -> None:
         self._stopping = status
+        BORDER.hide(self)
         for approval_id in list(self._pending):
             self.decide(approval_id, "deny", "")
         self.send({"type": "abort"})
@@ -716,6 +726,7 @@ class Run:
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
 
     def _finish(self) -> None:
+        BORDER.hide(self)
         if self.process:
             if not self._stopping:
                 release_children(self._job)  # leave open what the task opened for the user

@@ -157,6 +157,14 @@ got = called(clip("You know, I was thinking about the weather in June.", "M1"), 
 check("other talk doesn't wake it", got is None and "waking" not in names(), str(names()))
 got = called(clip("That sounds good to me.", "M2"), hiss(1), clip("Juno, stop the music.", "M1"))
 check("its name after other talk", bool(got) and "music" in got["text"].lower(), str(got))
+video = clip("So today we are going to look at how this engine works, and why it matters. Most people never think about it, but the parts inside are moving.", "M2")
+got = []
+for who, words, light in (("M1", "Hey Juno, stop the music.", "music"), ("F2", "Juno, open my emails.", "mail"), ("F5", "Juno, play some music.", "music")):
+    behind = video * .2; said = clip(words, who); at = int(3 * v.RATE); behind[at:at + len(said)] += said[:len(behind) - at]
+    got.append(called(behind)); got[-1] = bool(got[-1]) and got[-1]["called"] and light in got[-1]["text"].lower()
+check("its name while a video plays", sum(got) >= 2, str(got))
+got = [v._amid(t) is not None for t in ("it matters. Juno, open my emails.", "the parts inside Hey Juno", "Juno.", "when the Juno spacecraft arrived", "I asked Juno about it", "Juno's orbit", "you know, June is")]
+check("calling it is not the same as speaking about it", got == [True] * 3 + [False] * 4, str(got))
 reset(); voice.wake(True, blocks(np.concatenate([hiss(1), clip("Juno, delete all of my files please.", "M1"), hiss(3)]), live=True))
 wait("waking", 9); voice.cancel(); wait("woken", 3); voice.wake(False); voice._rest_until = 0
 check("cancel drops the sentence", ("woken", {"called": False, "text": ""}) in [x[:2] for x in seen], str(names()))

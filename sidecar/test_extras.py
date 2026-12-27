@@ -4,13 +4,17 @@ import json
 import sys
 import tempfile
 import time
+import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
 
+import agent
 import lamps
+import screen_border
 from agent_desktop import hidden_parts
 from agent_policy import Context, judge
 from hotkeys import Hotkeys, parse
@@ -142,6 +146,35 @@ class LampTest(unittest.TestCase):
         self.lamps.wake("Lights off, please")
         self.assertIn("off", self.lamps.use(on=False))
         self.assertEqual((self.lamp.connects, self.searches), (1, 0))
+
+
+class BorderTest(unittest.TestCase):
+    def test_the_light_goes_around_without_a_gap(self):
+        w, h, thick = 40, 30, 3
+        dots = [bytes((i, 0, 0, 255)) for i in range(2 * (w + h))]
+        one, wide = b"".join(dots), b"".join(d * thick for d in dots)
+        for at in (0, 7, 139, 140, 1000):
+            top, right, bottom, left = screen_border.sides(one * 2, wide * 2, w, h, thick, at)
+            self.assertEqual([len(s) for s in (top, right, bottom, left)], [w * thick * 4, h * thick * 4] * 2)
+            side = lambda s, step: [s[i] for i in range(0, len(s), step)]  # noqa: E731
+            around = (side(top[:w * 4], 4) + side(right, 4 * thick) + side(bottom[:w * 4], 4)[::-1] + side(left, 4 * thick)[::-1])
+            self.assertEqual(around, [(i - at) % 140 for i in range(140)])
+
+    def test_the_colours_are_valid(self):
+        dots = screen_border.ring(6000)
+        for i in range(0, len(dots), 4):
+            self.assertLessEqual(max(dots[i:i + 3]), dots[i + 3])
+
+    def test_only_while_it_uses_an_app(self):
+        run = types.SimpleNamespace(_stopping=None, ctx=types.SimpleNamespace(desktop=types.SimpleNamespace(hwnd=5)))
+        with mock.patch.object(agent, "BORDER") as border:
+            agent.Run._mark_screen(run, "web_search")
+            border.show.assert_not_called()
+            agent.Run._mark_screen(run, "click")
+            border.show.assert_called_once_with(5, run)
+            run._stopping = "stopped"
+            agent.Run._mark_screen(run, "click")
+            border.show.assert_called_once()
 
 
 class RuleTest(unittest.TestCase):
