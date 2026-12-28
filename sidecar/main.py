@@ -68,6 +68,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 import chat_extras
+import chat_memory
 import engine
 import voice_api
 from agent import manager as agent_manager
@@ -112,6 +113,7 @@ class ChatMessage(BaseModel):
     content: str | list  # list for multimodal content (image_url + text parts)
     files: list[str] = []  # attached files, by their number
     quote: str | None = Field(None, max_length=4000)  # part of an earlier answer that this is about
+    plain: bool = False  # an answer that is known to be written without the web
 
 
 class ChatRequest(BaseModel):
@@ -352,6 +354,9 @@ def cancel_chat() -> dict:
     return {"ok": True}
 
 
+_MEMORY_CHANGED = "__MEMORY__"
+
+
 @app.post("/chat")
 async def chat(request: ChatRequest) -> StreamingResponse:
     if load_state["status"] != "ready":
@@ -362,6 +367,9 @@ async def chat(request: ChatRequest) -> StreamingResponse:
 
     agent_manager.needed()
     messages = [m.model_dump() for m in request.messages]
+    questions = chat_extras.questions(messages)
+    chat = chat_extras.chat_key(messages)
+    wish = chat_memory.request(messages, questions)
     system, question = chat_extras.prepare(messages, request.system, agent_manager.memory, engine.is_multimodal())
     temperature = request.temperature
     max_tokens = request.max_tokens
@@ -374,6 +382,21 @@ async def chat(request: ChatRequest) -> StreamingResponse:
 
         def run_stream() -> None:
             try:
+                if wish:  # to remember or forget something: that first, so the answer can say how it went
+                    engine.begin()
+                    before = agent_manager.memory.mark()
+                    note, say, whole = chat_memory.run(wish, engine.current_server(), agent_manager.memory, agent_manager.saving, engine.stopping())
+                    if engine.stopping().is_set():
+                        return
+                    if agent_manager.memory.mark() != before:
+                        if "Deleted from" not in note:  # what is forgotten has to go from this chat too
+                            chat_extras.saved_in(chat, agent_manager.memory)
+                        loop.call_soon_threadsafe(queue.put_nowait, _MEMORY_CHANGED)
+                    if say:
+                        loop.call_soon_threadsafe(queue.put_nowait, say if whole else f"{say}\n\n")
+                    if whole:
+                        return
+                    chat_extras.put_before(messages[-1], note)
                 for token in engine.stream_chat(
                     messages,
                     system=system,
@@ -399,6 +422,9 @@ async def chat(request: ChatRequest) -> StreamingResponse:
             if token is None:
                 yield "data: [DONE]\n\n"
                 break
+            if token == _MEMORY_CHANGED:
+                yield f"data: {json.dumps({'memory': True})}\n\n"
+                continue
             # Sentinel emitted by the engine when a web search is executing.
             if token.startswith(_SEARCH_PREFIX):
                 query = token[len(_SEARCH_PREFIX):]

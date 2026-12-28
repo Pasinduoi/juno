@@ -331,6 +331,16 @@ def current_server() -> Llama | LlamaServer | None:
     return _llm
 
 
+def stopping() -> threading.Event:
+    """Set when the user presses Stop."""
+    return _cancel_flag
+
+
+def begin() -> None:
+    """Before something that comes ahead of an answer: an older Stop doesn't count for it."""
+    _cancel_flag.clear()
+
+
 def is_multimodal() -> bool:
     return _is_multimodal
 

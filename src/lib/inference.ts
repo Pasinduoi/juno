@@ -72,10 +72,12 @@ export async function streamChat(
   options: ChatOptions = {},
   onSearching?: (query: string) => void,
   onThinking?: (text: string) => void,
+  /** Something was remembered or forgotten. */
+  onMemory?: () => void,
 ) {
   // Pictures go along with every question, so that the model still sees the earlier ones.
   const apiMessages = messages.map((m) => {
-    if (m.role !== "user") return { role: m.role, content: m.content };
+    if (m.role !== "user") return { role: m.role, content: m.content, ...(m.plain && { plain: true }) };
     const text = stampMessage(m.content, m.createdAt);
     const files = filesOf(m).map((f) => f.id);
     const pictures = picturesOf(m).map((url) => ({ type: "image_url", image_url: { url } }));
@@ -123,6 +125,8 @@ export async function streamChat(
           const parsed = JSON.parse(data);
           if (parsed.searching !== undefined) {
             onSearching?.(parsed.searching);
+          } else if (parsed.memory) {
+            onMemory?.();
           } else if (parsed.thinking !== undefined) {
             onThinking?.(parsed.thinking);
           } else if (parsed.token !== undefined) {

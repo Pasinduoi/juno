@@ -25,7 +25,7 @@ MOST_PICTURES = 4  # pages of PDFs in one chat; each takes room and time
 
 _MEMORY = """
 
-What you remember about the user from before is below. Follow their preferences where they apply, as if they had just said them. What is about a person or thing counts only when they bring that up. Don't bring up by yourself that you remember it, and what they say now comes first. You can only read these memories here. When they ask you to remember, change or forget something, say that this chat can't save it and that the Agent or Voice tab can; never say that you will remember it. Only there can you do things on this PC, too.
+What you remember about the user from before is below. Follow their preferences where they apply, as if they had just said them. What is about a person or thing counts only when they bring that up. Don't bring up by yourself that you remember it, and what they say now comes first. Where only a topic is listed, you don't have the details: never guess them.
 {known}"""
 
 
@@ -67,7 +67,12 @@ def _question(message: dict) -> str:
     return re.sub(r"\A\[[^\]\n]*\]\n", "", content or "")  # without the time it was sent
 
 
-def _put_before(message: dict, text: str) -> None:
+def questions(messages: list[dict]) -> list[str]:
+    """What was typed in each message."""
+    return [_question(m) for m in messages]
+
+
+def put_before(message: dict, text: str) -> None:
     if isinstance(message["content"], list):
         for part in message["content"]:
             if isinstance(part, dict) and part.get("type") == "text":
@@ -106,7 +111,7 @@ def _put_pictures(message: dict, file_id: str, held: dict, pages: list[int]) -> 
         shown.append(page)
         parts.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}})
     if parts:
-        _put_before(message, f"[This message comes with pictures of these pages of “{held['name']}”, in this order: {', '.join(map(str, shown))}. "
+        put_before(message, f"[This message comes with pictures of these pages of “{held['name']}”, in this order: {', '.join(map(str, shown))}. "
                              "Look at them as well as the text: charts, their labels and colours, stamps and handwriting are only in the pictures. "
                              "For exact numbers the text is safer.]\n")
         content = message["content"]
@@ -146,28 +151,28 @@ def add_files(messages: list[dict], question: str, see: bool = False) -> None:
                 text = documents.whole(held)
                 head = about(held)
             except (OSError, ValueError, KeyError, TypeError):
-                _put_before(message, "[A file was attached here, but its text is no longer on this PC. Say so if it matters.]\n\n")
+                put_before(message, "[A file was attached here, but its text is no longer on this PC. Say so if it matters.]\n\n")
                 continue
             if len(text) <= room:
                 room -= len(text)
-                _put_before(message, f"[{head}]\n{text}\n[End of the file]\n\n")
+                put_before(message, f"[{head}]\n{text}\n[End of the file]\n\n")
                 # The same pages each time, so the engine doesn't look at them again.
                 shown = _put_pictures(message, attached, held, _choose(held, asked, pictures))
                 pictures -= len(shown)
                 if see and message is not last:  # a page asked for later
                     more = [n for n in held.get("drawn") or [] if n in now and n not in shown][:2]
                     _put_pictures(last, attached, held, more)
-                _put_before(message, _unseen(held, shown))
+                put_before(message, _unseen(held, shown))
                 continue
             if message is not last or len(too_long) >= MOST_FILES:
-                _put_before(message, f"[The file “{held['name']}” was attached here.]\n\n")
+                put_before(message, f"[The file “{held['name']}” was attached here.]\n\n")
             if len(too_long) < MOST_FILES:
                 too_long.append((attached, held))
     for attached, held in too_long:
-        _put_before(last, long(held, question, max(4000, min(room // len(too_long), ROOM * 2 // 3))))
+        put_before(last, long(held, question, max(4000, min(room // len(too_long), ROOM * 2 // 3))))
         shown = _put_pictures(last, attached, held, _choose(held, question, pictures))
         pictures -= len(shown)
-        _put_before(last, _unseen(held, shown))
+        put_before(last, _unseen(held, shown))
 
 
 def _pieces(held: dict, question: str, room: int) -> str:
@@ -200,32 +205,63 @@ def _pieces(held: dict, question: str, room: int) -> str:
 def prepare(messages: list[dict], system: str | None, memory, see: bool = False) -> tuple[str | None, str]:
     """Adds files and memories. Returns the instructions, and the user's own newest words:
     only those may choose what is remembered, searched or opened, never a file's text."""
-    questions = [_question(m) for m in messages]
+    asked, key = questions(messages), chat_key(messages)
     for message in messages:  # after that: these are Juno's words, perhaps from a page
         quote = message.pop("quote", None)
         if quote and message["role"] == "user":
-            _put_before(message, f"[I mean this part of your earlier answer: “{quote}”]\n\n")
-    add_files(messages, questions[-1], see)
+            put_before(message, f"[I mean this part of your earlier answer: “{quote}”]\n\n")
+    add_files(messages, asked[-1], see)
     try:
-        system = add_memory(messages, questions, system, memory)
+        system = add_memory(key, messages, asked, system, memory)
     except Exception as exc:  # noqa: BLE001 - a damaged file must never stop the chat
         print(f"Memory not read: {type(exc).__name__}", file=sys.stderr)
-    return system, questions[-1]
+    return system, asked[-1]
 
 
 # ── memories ──
 
-def add_memory(messages: list[dict], questions: list[str], system: str | None, memory) -> str | None:
+_ABOUT_ME = re.compile(r"\b(what|anything|everything|all)\b[^.?!]{0,30}\byou\b[^.?!]{0,20}\b(know|remember|saved?|stored?|noted?)\b[^.?!]{0,20}\b(me|my|i|mine)\b|\bin your memory\b", re.IGNORECASE)
+
+# What the last few chats were given. A save in a chat doesn't change it for that chat, because the
+# engine would then read the whole conversation again. Any other change does.
+_given: dict[str, dict] = {}
+
+
+def chat_key(messages: list[dict]) -> str:
+    """The same for a whole chat: its first message with the time it was sent. Before files get into it."""
+    content = messages[0].get("content")
+    return next((p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"), "") if isinstance(content, list) else content or ""
+
+
+def saved_in(key: str, memory) -> None:
+    """This chat saved something itself."""
+    if key in _given:
+        _given[key]["mark"] = memory.mark()
+
+
+def add_memory(key: str, messages: list[dict], questions: list[str], system: str | None, memory) -> str | None:
     """Gives the chat what the agent knows. Every message gets the same words each time, so the
     engine doesn't read the conversation again."""
-    known = memory.for_chat()
+    mark, given = memory.mark(), _given.pop(key, None)
+    if not given or given["mark"] != mark:
+        given = {"mark": mark, "known": memory.for_chat(), "recalled": {}}
+    _given[key] = given
+    while len(_given) > 8:
+        del _given[next(iter(_given))]
+    used: list[str] = []
+    for at, (message, asked) in enumerate(zip(messages, questions)):
+        if message["role"] == "user":
+            turn = f"{at} {asked}"
+            if turn not in given["recalled"]:
+                text, cues = memory.recall(asked, False, used, kinds=("topics",))
+                if _ABOUT_ME.search(asked) and (everything := memory.everything()):
+                    text, cues = f"(All that is in your memory of the user. There is nothing else:\n{everything})\n\n", []
+                given["recalled"][turn] = text, [f"{c.kind}/{c.file}" for c in cues]
+            text, files = given["recalled"][turn]
+            used += files
+            if text:
+                put_before(message, text)
+    known = given["known"]
     if not known:
         return system
-    used: list[str] = []
-    for message, asked in zip(messages, questions):
-        if message["role"] == "user":
-            text, cues = memory.recall(asked, False, used, kinds=("topics",))
-            if cues:
-                used += [f"{c.kind}/{c.file}" for c in cues]
-                _put_before(message, text)
     return (system or "") + _MEMORY.format(known=known)

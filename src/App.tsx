@@ -555,6 +555,7 @@ export default function App() {
         ...c, messages: c.messages.map((m) => (m.id === assistantMsg.id ? { ...m, ...change(m) } : m)),
       }));
     let thinkingSince = 0;
+    let searched = false;
     try {
       await streamChat(
         [...history, userMsg],
@@ -589,13 +590,15 @@ export default function App() {
           internetEnabled,
           think,
         },
-        (query) => setSearchingQuery(query),
+        (query) => { searched = true; setSearchingQuery(query); },
         (text) => {
           thinkingSince ||= Date.now();
           thoughts += text;
           updateReply(() => ({ thoughts }));
         },
+        refreshAgent,
       );
+      if (!searched) updateReply(() => ({ plain: true }));
     } catch (err) {
       const stopped = err instanceof DOMException && err.name === "AbortError";
       if (!stopped && before.length && !assistantSoFar) {

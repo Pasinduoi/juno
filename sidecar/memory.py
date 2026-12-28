@@ -133,7 +133,7 @@ _DATE_WORDS = ("january february march april may june july august september octo
 def own_sentence(text: str, said: Iterable[str]) -> str:
     """What the user said that comes closest to this, when Juno's own wording strayed too far. Empty if nothing is close."""
     new = _telling(text)
-    parts = [p.strip() for t in said for p in ([t] if len(t) <= 300 else re.split(r"(?<=[.!?])\s+|\n+", t))]
+    parts = [p.strip() for t in said for p in re.split(r"(?<=[.!?])\s+|\n+", t) if p.strip()]
     close, best = max(((len(new & _telling(t)), t) for t in parts), key=lambda f: f[0], default=(0, ""))
     return best if close and close >= .3 * len(new) and len(best) <= 300 else ""
 
@@ -176,6 +176,8 @@ def check_said(text: str, said: Iterable[str]) -> None:
     # Speech recognition splits names: "film box T V" is FilmBoxTV.
     joined = "".join(words_in(said))
     known |= {_root(w) for w in words_in(text) if len(w) > 4 and w in joined}
+    # "I work nights" and "works nights": words that say little on their own don't count, in any form.
+    new -= {_root(w) for w in _COMMON}
     # Juno may turn "last week" into a date.
     new -= {_root(w) for w in _DATE_WORDS}
     numbers = _numbers(text) - {str(date.today().year)} - _numbers(said)
@@ -302,6 +304,17 @@ class Memory:
         lines = [f"- {_line(a, ALWAYS_LONG)}" for a in always[:ALWAYS_MOST]]
         about = "; ".join(c.about for c in cues[:MOST] if c.kind == "topics")
         return "\n".join([*lines, *([f"You also know about: {about}. Juno adds the details when they come up."] if about else [])])
+
+    def everything(self) -> str:
+        """Every fact, for when the user asks what is known about them. Not the habits: those are for teasing."""
+        always, cues = self.load()
+        facts = [*always, *(x.lstrip("-* ").strip() for c in cues if c.kind == "topics" for x in self.body(c).split("\n") if x.strip())]
+        return "\n".join(f"- {f}" for f in facts)[:4000]
+
+    def mark(self) -> tuple:
+        """Differs after any change, also one made by hand."""
+        files = [self.folder / "cues.md", *(p for kind in KINDS for p in sorted((self.folder / kind).glob("*.md")))]
+        return tuple((p.name, s.st_mtime_ns, s.st_size) for p in files if p.is_file() and (s := p.stat()))
 
     # ── matching ──
 

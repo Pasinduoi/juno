@@ -47,7 +47,7 @@ The agent reads web pages and PDFs on the web in parts of 10,000 characters, or 
 
 ## Chat
 
-- It knows the facts in Juno's memory, but only the agent and Voice save new ones.
+- It knows the facts in Juno's memory. Say "remember that…" or "forget that…" and it saves or drops one, with an Undo.
 - Drop files anywhere on the page, paste them, or use the paperclip: up to 8 pictures and files in one message. It reads PDF, Word (.docx), Excel (.xlsx), and text or code of any kind (`sidecar/documents.py`). Of a PDF it also sees pictures of its pages, up to 4 at a time, so it can use charts and scans (`sidecar/pdf_pictures.py`). Windows draws them. Ask about a page by its number to have it look at that one. Short files are read whole; of long ones it gets the beginning and the pieces that fit your question. The text and the pictures of the pages stay in `~/.juno/chat-files` until you delete the chat. Pictures you add yourself are only kept until Juno closes. Of a scanned PDF without text it can see the first 12 pages. Old .doc and .xls files don't work.
 - Select words in an answer and press **Quote** to ask about just those. It works in the agent's tasks too. Quoted words are not treated as yours: they never save a memory or open an address.
 - Copy an answer, your own message or a block of code with the small buttons that show when you point at it. The faint arrow under the last answer asks again. The pencil under your message changes it and asks again from there; what came after it goes.
@@ -70,7 +70,8 @@ The agent remembers what you tell it to ("remember that I take oat milk", "when 
 - `sidecar/memory.py` picks the files by the words in your message, without the model: two at most, and only a few lines in a spoken conversation, because every 100 tokens take the engine about a quarter of a second to read. The list sits in the fixed part of the instructions, which the engine reads once.
 - `sidecar/memory_review.py` looks back at a finished task when Juno has been idle for two minutes, and stops as soon as you need it. The model only suggests; code decides. It sees your words and which steps were taken, never what a page, file or app said.
 - Passwords, keys and card numbers are refused, and so is anything about permissions. These are filters, so have a look at the list now and then.
-- Tests: `sidecar/test_memory.py`.
+- In Chat, `sidecar/chat_memory.py` first looks for a request in what you typed, without the model. Only then does a short extra step, about two seconds, decide what to keep, under the same rules. Chat saves only what you ask for; it doesn't learn by itself. When something is refused, code writes that sentence, not the model.
+- Tests: `sidecar/test_memory.py`, and `sidecar/test_undo_pages.py` for the chat.
 
 ## Voice
 

@@ -13,6 +13,8 @@ export interface Message {
   file?: ChatFile;
   /** Unix ms from the user's machine when the message was sent/completed. */
   createdAt?: number;
+  /** An answer written without the web, so its words are Juno's own and may be remembered on request. */
+  plain?: boolean;
   /** What the model thought before answering (this session only — stripped from localStorage). */
   thoughts?: string;
   /** How long it thought, in seconds. */
