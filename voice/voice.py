@@ -92,6 +92,9 @@ STOP = re.compile(rf"\b{_NAMED}\W+(?:(?:please|ok|okay|just|can you)\W+)*{_QUIET
 # Over its own voice a short "stop" gets blurred: "Junos", "Juno stuff". Its name and next to nothing else will do.
 CALLED = re.compile(r"\W*(?:(?:hey|ok|okay|oi|stop|no)\W+)*jun(?:o|e|a|y)?\w{0,4}(?:\W+\w+)?\W*", re.I)
 SOUNDS = r"<(?:laugh|sigh|breath)>"
+# Asked for a laugh within a sentence, Supertonic mostly gives a hiss or nothing, and each try is different.
+# These were picked by ear: the voice, and the start and speed that give a real one. Other voices don't laugh.
+LAUGHS = {"F4": (12, .72)}
 LOOK = 1.7             # seconds it goes over at a time, to find its name amid other talk
 LOOK_EVERY = .5
 AFTER_NAME = 12.0      # seconds you have to say something after its name
@@ -484,7 +487,7 @@ class _Supertonic:
              "e.g.,": "for example, ", "i.e.,": "that is, "}
 
     def __init__(self, folder: Path, session):
-        self._folder, self._styles = folder, {}
+        self._folder, self._styles, self._laughs = folder, {}, {}
         sizes = json.loads((folder / "onnx" / "tts.json").read_text("utf-8"))
         self._letters = json.loads((folder / "onnx" / "unicode_indexer.json").read_text("utf-8"))
         self.rate = sizes["ae"]["sample_rate"]
@@ -510,26 +513,60 @@ class _Supertonic:
         return np.array([[i for i in known if i >= 0]], np.int64)
 
     def create(self, words, voice, speed, fast):
-        style, rhythm = self._style(voice)
+        if "<laugh>" not in words:
+            return self._speak(words, voice, speed, fast), self.rate
+        first = words.index("<laugh>") <= len(words) / 2       # at the end of the sentence that it is nearest to
+        words = " ".join(words.replace("<laugh>", " ").split())
+        laugh = self._laugh(voice)
+        if not re.search(r"\w", re.sub(SOUNDS, "", words)):
+            return laugh, self.rate
+        said = _trim(self._speak(words, voice, speed, fast), self.rate)
+        if not len(laugh) or not len(said):
+            return said, self.rate
+        level = lambda a: float(np.sqrt((a[np.abs(a) > .01] ** 2).mean())) if (np.abs(a) > .01).any() else 1.0  # noqa: E731
+        laugh = laugh * (.8 * level(said) / level(laugh))
+        gap = np.zeros(int(.14 * self.rate), np.float32)
+        return np.concatenate([laugh, gap, said] if first else [said, gap, laugh]).astype(np.float32), self.rate
+
+    def _laugh(self, voice):
+        """The same laugh each time, just as the voice makes it: changing its pitch would spoil it."""
+        if voice not in LAUGHS:
+            return np.zeros(0, np.float32)
+        if voice not in self._laughs:
+            start, speed = LAUGHS[voice]
+            laugh = _trim(self._make("<laugh>", voice, speed, 8, np.random.default_rng(start)), self.rate).copy()
+            fade = min(len(laugh), int(.02 * self.rate))
+            laugh[len(laugh) - fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+            self._laughs[voice] = laugh
+        return self._laughs[voice]
+
+    def _speak(self, words, voice, speed, fast):
         much, lift, pace = DELIVERY[_mood(words)]
-        speed *= pace
+        # Its own sigh often comes out as a stray word ("So fine"), so a sigh is only heard in how the words are said.
+        words = " ".join(words.replace("<sigh>", " ").split())
+        if not re.search(r"\w", re.sub(SOUNDS, "", words)):
+            return np.zeros(0, np.float32)
+        audio = self._make(words, voice, speed * pace, 8 if fast else 5)   # more steps sound better; the processor has time for 5
+        said = _softer(_lively(audio, self.rate, much, lift), self.rate)
+        # Just as loud as before: louder would make it harder to talk over.
+        return said * float(np.sqrt((audio ** 2).mean() / ((said ** 2).mean() + 1e-9)))
+
+    def _make(self, words, voice, speed, steps, dice=None):
+        """The voice's own sound."""
+        style, rhythm = self._style(voice)
         ids = self._ids(words)
         mask = np.ones((1, 1, ids.shape[1]), np.float32)
         seconds = self._length.run(None, {"text_ids": ids, "style_dp": rhythm, "text_mask": mask})[0] / speed
         text = self._text.run(None, {"text_ids": ids, "style_ttl": style, "text_mask": mask})[0]
         samples = int(seconds[0] * self.rate)
         size = max(1, -(-samples // self._step))
-        sound = 1.15 * np.random.randn(1, self._depth, size).astype(np.float32)
-        steps = 8 if fast else 5           # more steps sound better; the processor has time for 5
+        sound = (1.15 * (dice or np.random.default_rng()).standard_normal((1, self._depth, size))).astype(np.float32)
         for i in range(steps):
             sound = self._sound.run(None, {
                 "noisy_latent": sound, "text_emb": text, "style_ttl": style, "text_mask": mask,
                 "latent_mask": np.ones((1, 1, size), np.float32),
                 "current_step": np.array([i], np.float32), "total_step": np.array([steps], np.float32)})[0]
-        audio = self._wave.run(None, {"latent": sound})[0][0][:samples]
-        said = _softer(_lively(audio, self.rate, much, lift), self.rate)
-        # Just as loud as before: louder would make it harder to talk over.
-        return said * float(np.sqrt((audio ** 2).mean() / ((said ** 2).mean() + 1e-9))), self.rate
+        return self._wave.run(None, {"latent": sound})[0][0][:samples]
 
 
 class _Silence:

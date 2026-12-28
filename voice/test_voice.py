@@ -303,6 +303,17 @@ said = heard("I saved Shopping.txt in your Juno folder, with 12 things to buy.")
 check("the words come out right", all(w in said.lower() for w in ("shopping", "folder", "12", "buy")), said)
 said = heard("<laugh> You wrote milk three times.")
 check("a laugh isn't read as a word", "milk" in said.lower() and "laugh" not in said.lower(), said)
+mouth = voice._load_mouth()
+if voice.voice in getattr(v, "LAUGHS", {}) and hasattr(mouth, "_laugh"):
+    laugh = mouth._laugh(voice.voice); plain = "You wrote milk three times."
+    both, rate = mouth.create("<laugh> " + plain, voice.voice, 1.0, False); after, _ = mouth.create(plain + " <laugh>", voice.voice, 1.0, False)
+    def like(a, b): return float(np.corrcoef(a, b)[0, 1])
+    n = len(laugh)
+    check("a laugh is the picked one, before or after the words", .5 < n / rate < 1.5 and like(both[:n], laugh) > .99 and like(after[-n:], laugh) > .99, f"{n / rate:.1f}s")
+    check("a laugh alone works, and a voice without one stays quiet", len(mouth.create("<laugh>", voice.voice, 1.0, False)[0]) == n and not len(mouth.create("<laugh>", "F1", 1.0, False)[0]))
+del mouth                                  # or its memory is still in use after it moves to the processor
+said = [heard("<sigh> Fine, I'll do it.") for _ in range(4)]
+check("a sigh adds no stray word", all(s.lower().startswith("fine") for s in said), str(said))
 t = time.monotonic(); audio, rate = voice._create("The shopping list is in your Juno folder with milk, eggs and bread in it."); d = time.monotonic() - t
 check("a sentence is ready well before it has been spoken", d < len(audio) / rate, f"{d:.2f}s for {len(audio) / rate:.1f}s of speech")
 if (voice._models / "kokoro").is_dir():
