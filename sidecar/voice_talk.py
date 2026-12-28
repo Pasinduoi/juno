@@ -5,10 +5,11 @@ Every conversation is one agent task, and shows up in the Agent tab like any oth
 
 With free flow on, the mic also stays open while Juno works or talks ("guard"), so you can
 talk over it. With free flow off, the mic is open on your turn, and while Juno talks only to
-hear "Juno, stop".
+hear "Juno, stop". That ends everything: the voice, the task and the conversation.
 
 With the wake word on, voice.py waits for "Juno" while no conversation is going on. It reports
-"waking" as soon as it hears the name and "woken" with the rest of the sentence.
+"waking" as soon as it hears the name and "woken" with the rest of the sentence. It also waits for
+it while the agent works without talking, so "Juno, stop" and "Juno, also do this" work then too.
 """
 
 from __future__ import annotations
@@ -35,7 +36,9 @@ _SMALL_TALK = set("juno ok okay so right alright well no nope yeah yep yes oh um
 _CANCEL = re.compile(r"\b(never ?mind|forget (it|about it))\b")
 _THANKS = re.compile(r"\b(thank you|thanks|cheers|ta)\b")
 _PARTING = re.compile(r"\b(good ?bye|bye|(stop|quit) (listening|responding|replying|answering)|(end|close) (the |this |our )?(conversation|chat))\b")
-_HUSH = {"stop", "juno stop", "stop juno", "stop talking", "be quiet", "quiet", "shut up", "okay stop", "ok stop", "stop it", "stop stop"}
+# Nothing but these: stop. "Stop the music" is for the agent.
+_HUSH = re.compile(r"(?=.*\b(?:stop|stopped|quiet|shut up)\b)(?:(?:hey|ok|okay|oi|no|please|just|now|juno|stop|stopped|be|quiet|shut up"
+                   r"|talking|working|it|that|everything|the task|right now|can you|thanks|thank you)(?: |$))+")
 _YES = re.compile(r"(oh |um |uh |well )?(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|send it|delete it|confirm|correct)\b")
 _NOT_YES = re.compile(r"\b(no|nope|not|dont|wait|stop|cancel|but|actually|instead|change|except|only|never|hold|different|wrong)\b")
 
@@ -48,6 +51,10 @@ def means_yes(text: str) -> bool:
 
 def _plain(text: str) -> str:
     return " ".join(re.sub(r"[^a-z ]", "", text.lower().replace("-", " ").replace(",", " ").replace(".", " ")).split())
+
+
+def means_stop(text: str) -> bool:
+    return bool(_HUSH.fullmatch(_plain(text)))
 
 
 def means_end(text: str) -> bool:
@@ -79,7 +86,11 @@ class Talk:
     def __init__(self, order: Callable[..., None], manager, tell: Callable[[dict], None],
                  flow: Callable[[], bool] = lambda: False, usable: Callable[[], bool] = lambda: True,
                  waits: Callable[[], bool] = lambda: False) -> None:
-        self._order, self._manager, self._tell_window = order, manager, tell
+        self._manager, self._tell_window = manager, tell
+        # A conversation from another device uses that device's mic and speaker, never this PC's.
+        self.far = False
+        self.away = ""  # the device that is connected, and whether it watches the screen; this PC's window shows it
+        self._order = lambda o, start=True: order({**o, "far": True} if self.far and o["do"] in ("start", "say") else o, start=start)
         self._lock = threading.RLock()
         self.phase, self.run, self.heard, self.note = "off", "", "", ""
         self._live = False  # the agent is working on what was said
@@ -105,7 +116,7 @@ class Talk:
         self._ending = False  # the agent took the last words as the end of the conversation
 
     def state(self) -> dict:
-        return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note, "wake": self._waits()}
+        return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note, "wake": self._waits(), "far": self.far, "away": self.away}
 
     def _show(self, phase: str | None = None) -> None:
         self.phase = phase or self.phase
@@ -113,9 +124,12 @@ class Talk:
 
     # ── what the user can press ───────────────────────────────────────
 
-    def tap(self) -> None:
+    def tap(self, far: bool = False) -> None:
         """The big mic: starts, finishes what is being said, or interrupts Juno to say something."""
         with self._lock:
+            if far != self.far:
+                self.end()  # it goes on where you are now
+                self.far = far
             if self.phase == "listening":
                 if not self._hearing and not self._waking:
                     self._order({"do": "stop"})
@@ -154,14 +168,53 @@ class Talk:
                 return
             self._reading, self._next, self._skip_idle, self.note = "", "", False, note
             self._hearing = self._waking = self._ending = False
-            self._show("off")
+            self.phase = "off"
             for do in ("cancel", "hush", "say_end"):
                 self._order({"do": do}, start=False)
+            self.far = False
+            self._show()
             self._manager.drop_prepared()
             self._tell_news()
 
+    def visitor(self, text: str) -> None:
+        with self._lock:
+            if text != self.away:
+                self.away = text
+                self._show()
+
+    def leave(self) -> None:
+        """The other device is gone."""
+        with self._lock:
+            if self.far:
+                self.end()
+
+    def typed(self, text: str) -> None:
+        """Written on another device instead of said."""
+        with self._lock:
+            text = text.strip()
+            if not text:
+                return
+            if self.phase != "off":
+                if self.phase in ("starting", "listening", "writing"):
+                    self._skip_idle = True
+                    self._order({"do": "cancel"})
+                elif self._reading:
+                    self._reading, self._next = "ending", ""
+                    self._order({"do": "hush"})
+                    self._order({"do": "say_end"})
+                self._say_to_agent(text)
+            elif means_stop(text):
+                self.halt()
+            else:
+                if self.run in self._manager.runs:
+                    self._manager.reply(self.run, text)
+                else:
+                    self.run = self._manager.add(text)["id"]
+                self._live, self.heard, self.note = True, text, ""
+                self._show()
+
     def halt(self) -> None:
-        """The stop key: silence, mic off, and the task of this conversation stops too."""
+        """The stop key and "Juno, stop": silence, mic off, and the task of this conversation stops too."""
         with self._lock:
             live, self._news, self._soon = self._live, [], []
             if self.phase == "off":
@@ -236,7 +289,9 @@ class Talk:
     def _on_voice(self, event: dict) -> bool:
         kind = event.get("event")
         if kind == "waking":
-            if self.phase == "off" and not self._chat_voice:
+            if self.phase == "working":  # it goes on working; what you say is added, or stops it
+                self._waking = True
+            elif self.phase == "off" and not self._chat_voice:
                 if self._usable():
                     self._waking, self._quiet, self.note = True, 0, ""
                     self._show("listening")
@@ -245,9 +300,16 @@ class Talk:
                     self._order({"do": "cancel"})
                     self.announce("One moment, the model is still loading.")
             return True
+        if kind == "blurred":  # "Juno, stop" as one word: that only counts while there is something to stop
+            if self._waking and self._live:
+                self.halt()
+            return True
         if kind == "woken":
             if self._waking:
                 self._waking = False
+                if self.phase in ("off", "starting", "working", "writing", "speaking"):
+                    self._called_while_busy(event.get("text", "") if event.get("called") else "")
+                    return True
                 self._woken(event.get("called", False), event.get("text", ""))
             return True
         if self.phase == "off":
@@ -285,6 +347,12 @@ class Talk:
             self._on_idle()
         return True
 
+    def _called_while_busy(self, text: str) -> None:
+        if means_stop(text):
+            self.halt()
+        elif text and self.phase == "working":
+            self._say_to_agent(text)
+
     def _woken(self, called: bool, text: str) -> None:
         if not called:
             self.end()
@@ -308,15 +376,6 @@ class Talk:
             self._reading, self._next = "ending", ""
             self._order({"do": "hush"})
             self._order({"do": "say_end"})
-        if re.sub(r"[^a-z ]", "", text.lower()).strip() in _HUSH:
-            self.heard = text
-            self._show("working")
-            if self._live:
-                self._muted = True
-                self._manager.stop(self.run)
-            elif not self._reading:
-                self._listen()
-            return
         self._say_to_agent(text, over)
 
     def _next_turn(self) -> None:
@@ -383,18 +442,21 @@ class Talk:
 
     def _guard(self) -> None:
         """Free flow only: keeps an ear open. Never while it asks for a yes, which it could hear from itself."""
-        if self._flow() and not self._question:
+        if self._flow() and not self._question and not self.far:
             self._order({"do": "guard", "pause": PAUSE})
 
     def _guard_stop(self) -> None:
         """Without free flow: while it talks, only "Juno, stop" is listened for."""
-        if not self._flow() and not self._question:
+        if not self._flow() and not self._question and not self.far:
             self._order({"do": "guard", "stop_only": True})
 
     def _say_to_agent(self, text: str, over: str = "") -> None:
         self.heard, self.note, self._quiet = text, "", 0
         self._muted = self._mute_rest = self._writing
         self._ending = False
+        if means_stop(text):
+            self.halt()
+            return
         if self._question and _PARTING.search(_plain(text)) and means_end(text):
             question, self._question = self._question, ""
             self._manager.decide(question, "deny", text)
@@ -408,14 +470,9 @@ class Talk:
             self._show("working")
             self._guard()
             return
-        if _plain(text) in _HUSH and self._live:  # the mic was pressed while it worked
-            self._muted = True
-            self._show("working")
-            self._manager.stop(self.run)
-            return
         # While it still works, thanks alone is only polite, and "never mind" means the work too.
         polite = self._live and not means_end(_THANKS.sub(" ", _plain(text)))
-        if _plain(text) in _HUSH or means_end(text) and not polite and not self._taught(text):
+        if means_end(text) and not polite and not self._taught(text):
             drop = self._live and _CANCEL.search(_plain(text))
             self.end()
             if drop:

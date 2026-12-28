@@ -17,6 +17,10 @@ export interface Talk {
   note: string;
   /** It listens for its name, so the small Juno is kept ready. */
   wake?: boolean;
+  /** The conversation is held on another device. */
+  far?: boolean;
+  /** Which other device is connected, and whether it sees the screen. */
+  away?: string;
 }
 const NO_TALK: Talk = { phase: "off", run: "", heard: "", note: "" };
 type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };

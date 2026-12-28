@@ -75,11 +75,12 @@ The agent remembers what you tell it to ("remember that I take oat milk", "when 
 
 ## Voice
 
-**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Saturn's rings show the sound: yours runs in to the planet in red, Juno's runs out from it. Say "Juno, stop" or press the mic to interrupt, and press End to finish. Juno also understands when you are done ("that's all, thanks", "never mind", "right, I'm off to bed"): it turns the mic off without another word. Work that is still going carries on, except after "never mind". The mic also goes off after a minute without a word.
+**The Voice tab** is a spoken conversation with the agent, so it can use the PC. Press the mic once and talk; Juno does it, answers aloud and listens again. Saturn's rings show the sound: yours runs in to the planet in red, Juno's runs out from it. Press the mic to interrupt. "Juno, stop" ends everything: the voice, the task and the conversation. With the wake word or free flow on, that also works while Juno is busy and says nothing. End only ends the conversation. Juno also understands when you are done ("that's all, thanks", "never mind", "right, I'm off to bed"): it turns the mic off without another word. Work that is still going carries on, except after "never mind". The mic also goes off after a minute without a word.
 
 - **Hotkeys** work from any app while Juno is open: Ctrl+Alt+J talks, Ctrl+Alt+K stops everything. Change them in Settings, Voice.
 - **The wake word** (the switch "Say “Juno” to start" in Settings, Voice, off at first): say "Juno, what's the weather?" from any app, or only "Juno", and then what you want within 12 seconds. It chimes about a fifth of a second after its name, and the mic stays open through that. The mic is then always on while Juno is open. The sound is checked on this PC, and everything that isn't said to Juno is dropped. It also hears its name while a video plays or other people talk, and then uses about 15% of a 16-thread processor for as long as the talk goes on.
 - **Free flow** (the switch in the Voice tab) keeps the mic open while Juno works and talks, so you can talk over it. It takes its own voice out of what the mic hears; headphones make that surest. With both switches off, the mic is open on your turn, and while Juno talks only to hear "Juno, stop"; anything else is dropped.
+- **It hears whether you have finished.** A small model ([Smart Turn](https://github.com/pipecat-ai/smart-turn), on the processor) and the words themselves decide, so Juno answers a finished sentence about 0.4 seconds sooner and waits longer when you stop in the middle of one.
 - **A small Juno** stays on top of other windows while you talk outside the Voice tab, so you always see that the mic is on.
 - **Things to ask:** "look at my screen" (it sees every monitor, with password managers blacked out), "remind me in 20 minutes", or "dim the lamp" if you have a Philips Hue lamp with Bluetooth near the PC (no Bridge needed; the first time, close the Hue app and turn the lamp off and on at the wall).
 - Juno says so when a task of over a minute ends, or needs your OK.
@@ -94,6 +95,25 @@ The agent remembers what you tell it to ("remember that I take oat milk", "when 
 - While you talk, `Manager.prepare` in `sidecar/agent.py` already starts the agent and lets the model read its instructions, so the first answer comes sooner.
 - `voice/voice.py` does the work as its own program in `~/.juno/voice`: listening on the processor, speaking on the graphics card (about 0.5 GB), or on the processor when the card can't be used. `sidecar/voice_api.py` starts it on first use and closes it after 10 unused minutes; it needs about 1.6 to 2.3 GB of memory, and up to 2.7 GB while it changes voices. Waiting for the wake word takes about 0.75 GB.
 - Setting it up: step 5 in [CLAUDE.md](CLAUDE.md). Tests: `voice/test_voice.py` (with the Python in `~/.juno/voice/env`), `sidecar/test_voice_talk.py` and `sidecar/test_voice_api.py`.
+
+## Away from the PC
+
+Settings, **Away** opens a page for your own phone and computers: tap Saturn and talk, or type, and Juno works on this PC. It is off until you turn it on, and needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
+
+1. In Settings, Away, turn on **Reach Juno from my other devices**, and choose **Add a device**.
+2. Scan the code with the phone and choose **Pair this device**. On an iPhone, Share, **Add to Home Screen** makes it an app.
+
+What keeps others out:
+
+- **Your network.** The page is only on your private Tailscale network, on port 8447, which Tailscale Funnel can't put on the internet. Only the account that owns this PC gets an answer. Anything else you share with Tailscale stays as it is.
+- **Your device.** A device is paired with a code that Juno shows on this PC, once, for 3 minutes. After that each visit needs its Face ID, fingerprint or PIN, and again after 15 minutes away. No passwords or cookies.
+- **Your say.** This PC's window shows who is connected. Settings lists the devices and what happened, and can lock or remove them. The agent can't change any of this.
+
+**Live screen** is a second switch, off at first. It shows your screen on the device while Juno works on a task, about twice a second. It is only a picture: nothing can be clicked from there. Password managers and sign-in windows are black, and nothing is recorded.
+
+Somebody who holds your unlocked phone and can pass its lock can give Juno orders, with the permission from Settings, Agent. The PC has to be on and awake.
+
+`sidecar/remote.py` is the server and `src/remote` the page. `sidecar/test_remote.py` tries to break in.
 
 ## Dark mode
 

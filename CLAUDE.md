@@ -57,12 +57,15 @@ py -3.12 -m venv "$HOME\.juno\voice\env"
 Copy-Item voice\voice.py, voice\test_voice.py "$HOME\.juno\voice"
 hf download Systran/faster-whisper-base.en config.json model.bin tokenizer.json vocabulary.txt --local-dir "$HOME\.juno\voice\models\whisper"
 hf download istupakov/parakeet-tdt-0.6b-v2-onnx config.json vocab.txt encoder-model.int8.onnx decoder_joint-model.int8.onnx --local-dir "$HOME\.juno\voice\models\parakeet"
+hf download pipecat-ai/smart-turn-v3 smart-turn-v3.2-cpu.onnx --local-dir "$HOME\.juno\voice\models\turn"
 hf download Supertone/supertonic-3 --include "onnx/*" "voice_styles/*" "LICENSE" --local-dir "$HOME\.juno\voice\models\supertonic"
 ```
 
 `--no-deps` matters: the list is complete, and without it pip also installs the plain `onnxruntime`, which breaks the graphics card version. The voice, Supertonic 3, is under the OpenRAIL-M license, which has rules on use (for example, no impersonating people).
 
 It hears with NVIDIA's Parakeet (CC-BY-4.0 license), and checks short answers it isn't sure of with Whisper. Both are needed: Parakeet alone hears a short "no" as "yeah".
+
+Smart Turn (BSD-2-Clause, 9 MB) hears whether you have finished talking. Without it Juno waits a fixed time.
 
 It speaks on the graphics card, using NVIDIA's files from Unsloth Desktop (`CUDA_FILES` in `voice/voice.py`). Without them it uses the processor, which is slower.
 
@@ -94,7 +97,8 @@ https://github.com/Niko1221/Strata (`strata-control-…-windows-x86_64.zip` unde
 
 ## Working on the code
 
-- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_memory.py`, `test_engine_plan.py`, `test_extras.py` (reminders, lights, hotkeys), `test_undo_pages.py` (Undo, web pages, reading files, dropped files, the chat's extras), `test_voice_api.py` and `test_voice_talk.py`.
+- Types: `npx tsc -b`. Tests: `.venv\Scripts\python.exe sidecar\test_agent_policy.py`, and the same for `test_memory.py`, `test_engine_plan.py`, `test_extras.py` (reminders, lights, hotkeys), `test_undo_pages.py` (Undo, web pages, reading files, dropped files, the chat's extras), `test_voice_api.py`, `test_voice_talk.py` and `test_remote.py` (the page for other devices, with break-in attempts).
+- The page for other devices is `remote.html` and `src/remote`, built by `npm run build:remote` (the sidecar build does it too). Its locks are explained at the top of `sidecar/remote.py`; don't weaken them, and never use port 443, 8443 or 10000, which Tailscale Funnel can make public.
 - Never change the identifier `com.terminal.desktop` or the `terminal_*` storage keys: saved chats are stored under them.
 - Use the colour names in `src/theme.css` (`bg-paper`, `text-ink`), so light and dark mode both work.
 - Only one engine fits on the card. End Juno before starting another copy of the model or installing: closing its window only hides it, so use Quit in the tray or `Juno.exe --quit`.

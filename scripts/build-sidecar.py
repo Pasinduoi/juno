@@ -53,6 +53,8 @@ def ensure_pyinstaller() -> None:
 
 def build() -> Path:
     ensure_pyinstaller()
+    # The page for the owner's other devices, which the sidecar serves.
+    subprocess.check_call(["npx.cmd" if os.name == "nt" else "npx", "vite", "build", "-c", "vite.remote.config.ts"], cwd=str(ROOT))
     if os.name == "nt":
         # Writes the Python description of Windows' accessibility interface, to bundle it.
         import comtypes.client
@@ -79,6 +81,8 @@ def build() -> Path:
         # Pi loads this file itself.
         "--add-data",
         f"{ROOT / 'sidecar' / 'agent_extension.ts'}{os.pathsep}.",
+        "--add-data",
+        f"{ROOT / 'build' / 'remote'}{os.pathsep}remote",
         # ddgs finds its search engines at runtime, so PyInstaller can't see them.
         "--collect-all",
         "ddgs",

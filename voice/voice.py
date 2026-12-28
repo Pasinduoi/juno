@@ -31,6 +31,7 @@ names like bf_emma are Kokoro.
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -66,10 +67,19 @@ GUESS = -.35          # real sentences score above -0.2, words made up from nois
 NOT_WORDS = {"mm", "mhm", "mmhmm", "hm", "hmm", "uh", "um", "uhhuh", "ah", "oh", "huh"}   # said while listening
 SHORT_WORDS = {"stop", "wait", "no", "yes", "yeah", "yep", "nope", "okay", "ok", "juno", "heyjuno", "hey", "pause", "quiet", "enough",
                "holdon", "hangon", "waitwait", "stopstop", "nono", "junostop", "okaystop", "thatsenough", "nevermind", "thanks", "thankyou"}
+# In a conversation it answers as soon as you have finished: when it reads like a whole sentence and
+# Smart Turn thinks that it sounds like one. When it ends on a word like "to", it waits longer.
+JUDGE, SOON, LATER = .5, .7, 2.5           # seconds of quiet: when it thinks about that, and when your turn ends
+SOUNDS_DONE = .5
+DANGLING = re.compile(r"\b(?:and|or|but|so|then|because|if|when|while|that|which|who|to|the|an?|my|your|his|her|their|our|its|of|for|with|at|in|on|by"
+                      r"|from|into|about|as|than|is|are|was|were|will|would|can|could|should|i|we|they|he|she|it's|i'm|um|uh|er|erm|like|also|remind me(?: too)?)\W*$", re.I)
 # Its name, as it gets written down, at the start of what you say.
 NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo|um|uh|so|right|morning|good morning|good evening)\W+)*(?:juno|juna|juneau|junot|juno's)\b\W*", re.I)
 # What its name can turn into. Only counts right after it was heard as its name.
 LIKE_NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo)\W+)*(?:j[uoea]\w{1,6}|gino|geno|genoa|june?o?\w{0,3})\b\W*", re.I)
+# "Juno, stop" said quickly runs into one word, or into others. Only when that is all you said, and only while it has a task.
+BLURRED = re.compile(r"\W*(?:(?:hey|ok|okay|oi|no)\W+)*(?:juno'?(?:s|st|sto|stop\w*|bs?|be|ps?|pe)"
+                     r"|(?:juno|juna|juneau|junot|gino|(?:do )?you know|do (?:no|know))\W+(?:stop\w*|style|stuff|stock|step|stub))\W*", re.I)
 # Its name in the middle of other talk, such as a video that plays. Not when somebody only speaks about Juno.
 _MENTION = r"(?!'s| (?:is|was|has|had|and|mission|probe|spacecraft|orbit\w*|reach\w*|arriv\w*|launch\w*)\b)"
 AMID = re.compile(rf"(?:(?P<before>[\w']+[.,!?]*)\W+|^\W*)(?:juno|juna|juneau|junot)\b{_MENTION}\W*", re.I)
@@ -531,6 +541,21 @@ class _Silence:
     def abort(self): pass
 
 
+class _Far:
+    """The speaker of another device. It gets the sound a moment early, so that a slow line doesn't stutter."""
+    LEAD = .5
+    def __init__(self, rate, send): self.rate, self.send, self.sent = rate, send, 0.0
+    def start(self): self.began = time.monotonic()
+    def write(self, audio):
+        pcm = (np.clip(audio.ravel(), -1, 1) * 32767).astype("<i2").tobytes()
+        self.send("sound", {"rate": self.rate, "pcm": base64.b64encode(pcm).decode()})
+        self.sent += len(audio) / self.rate
+        self.began = max(self.began, time.monotonic() - self.sent)    # after a gap in what there was to say
+        time.sleep(max(0, self.sent - self.LEAD - (time.monotonic() - self.began)))
+    def stop(self): time.sleep(max(0, self.sent - (time.monotonic() - self.began)))
+    def abort(self): self.send("sound", {"rate": 0, "pcm": ""})      # quiet at once
+
+
 def _quick_start(sentences: Iterable[str]) -> Iterable[str]:
     """Split the first sentence at its commas. A whole sentence takes seconds to prepare,
     and a few words are ready much sooner; the rest is prepared while they play."""
@@ -553,6 +578,7 @@ class _Take:
         self.drop = False                  # ...and throw it away
         self.patience = GIVE_UP            # seconds to wait for the first word
         self.pause = PAUSE                 # seconds of quiet that end it
+        self.talk = False                  # words for Juno: it judges whether you have finished
         self.writing = False               # the mic is closed, the words are being written down
         self.over = False                  # "idle" has been sent; say nothing more
         self.thread: threading.Thread | None = None
@@ -593,6 +619,8 @@ class Voice:
         self._saying = ""                  # the sentence being read
         self._said = ""                    # the last few
         self._second = None                # for short words it isn't sure of
+        self.far, self._fed = False, None   # a conversation on another device, and what its mic sends
+        self._turn = None                  # Smart Turn, once it is needed
         self._certain = 0.0                # how sure it was of the last words: 0 is completely
         self._echo = _Echo()
         self._reading = 0                  # answers being read, or about to be
@@ -646,6 +674,37 @@ class Voice:
             return " ".join(s.text.strip() for s in segments
                             if not (s.no_speech_prob > .6 and s.avg_logprob < -.7)).strip()
         return write_down
+
+    def _sounds_done(self, audio) -> float:
+        """How sure Smart Turn is that you have finished, from 0 to 1. Below 0 without it."""
+        if self._turn is None:
+            path = self._models / "turn" / "smart-turn-v3.2-cpu.onnx"
+            if not path.is_file():
+                self._turn = "missing"
+                return -1
+            import onnxruntime as ort
+            from faster_whisper.feature_extractor import FeatureExtractor
+            options = ort.SessionOptions()
+            options.intra_op_num_threads, options.inter_op_num_threads = min(4, self._threads), 1
+            options.enable_cpu_mem_arena = False
+            self._turn = (ort.InferenceSession(str(path), options, providers=["CPUExecutionProvider"]), FeatureExtractor(chunk_length=8))
+        if self._turn == "missing":
+            return -1
+        model, features = self._turn
+        audio = audio[-8 * RATE:]          # it wants the last 8 seconds, with silence in front
+        audio = np.pad(audio, (8 * RATE - len(audio), 0))
+        audio = (audio - audio.mean()) / math.sqrt(float(audio.var()) + 1e-7)
+        return float(model.run(None, {"input_features": features(audio, padding=0)[None, :, :800].astype(np.float32)})[0][0][0])
+
+    def _wait_after(self, text: str, audio, usual: float) -> float:
+        """How much quiet ends your turn, now that this has been said."""
+        if not text:
+            return usual
+        if DANGLING.search(text):
+            return max(usual, LATER)
+        if re.sub(r"[^a-z]", "", text.lower()) in SHORT_WORDS:     # too short to have a melody
+            return SOON
+        return SOON if re.search(r"[.?!]$", text) and self._sounds_done(audio) > SOUNDS_DONE else usual
 
     def _load_mouth(self, voice: str = ""):
         """The voice that is chosen now, loaded and warm."""
@@ -739,8 +798,9 @@ class Voice:
         return self._take is not None
 
     def start(self, source: Iterable[np.ndarray] | None = None, patience: float = GIVE_UP,
-              pause: float = PAUSE) -> bool:
-        """Start listening. False if it already is. `source` replaces the mic in tests."""
+              pause: float = PAUSE, talk: bool = False) -> bool:
+        """Start listening. False if it already is. `source` replaces the mic in tests.
+        talk: a conversation, so it ends your turn as soon as you seem to have finished."""
         with self._lock:
             if self._guard and self._guard.hearing:
                 return False               # you are already talking to it
@@ -753,7 +813,7 @@ class Voice:
             if self._closed or self._take is not None:
                 return False
             take = self._take = _Take()
-            take.patience, take.pause = patience, pause
+            take.patience, take.pause, take.talk = patience, pause, talk
             take.thread = threading.Thread(target=self._listen, args=(take, source), daemon=True)
             take.thread.start()
             return True
@@ -793,6 +853,9 @@ class Voice:
 
     def _mic_blocks(self):
         """Mono 16 kHz blocks from the mic. Windows converts from the device's own rate."""
+        if self.far:
+            yield from self._far_blocks()
+            return
         blocks: queue.Queue = queue.Queue()
         channels = 2
         settings = dict(device=self.mic, samplerate=RATE, dtype="float32", blocksize=WINDOW * 2,
@@ -817,11 +880,36 @@ class Voice:
         finally:
             self._shut(stream)
 
+    def _far_blocks(self):
+        """The mic of another device, never the one of this PC."""
+        self._fed = fed = queue.Queue(maxsize=400)
+        held = np.zeros(0, np.float32)
+        try:
+            while self.far:
+                try:
+                    held = np.concatenate([held, fed.get(timeout=6)])
+                except queue.Empty:
+                    raise RuntimeError("the other device stopped sending sound") from None
+                while len(held) >= WINDOW * 2:
+                    yield held[:WINDOW * 2]
+                    held = held[WINDOW * 2:]
+        finally:
+            if self._fed is fed:
+                self._fed = None
+
+    def feed(self, pcm: bytes) -> None:
+        if fed := self._fed:
+            try:
+                fed.put_nowait(np.frombuffer(pcm, "<i2").astype(np.float32) / 32768)
+            except queue.Full:
+                pass
+
     def _listen(self, take, source):
         try:
             loader = threading.Thread(target=self._load_ears, daemon=True)
             loader.start()                 # record at once, even while models load
             audio, spoke_at, checked, total, shown = [], None, 0, 0, 0.0
+            judged, text, pause = None, None, take.pause    # judged: the end of the words that `text` and `pause` are about
             blocks = iter(source if source is not None else self._mic_blocks())
             for block in blocks:
                 if total == 0:
@@ -843,7 +931,13 @@ class Voice:
                     if spoke_at is None:
                         self._tell(take, "began")
                     spoke_at = total - (len(recent) - (int(hits[-1]) + 1) * WINDOW)
-                if spoke_at is not None and total - spoke_at > take.pause * RATE:
+                if judged is not None and spoke_at - judged > .1 * RATE:     # you went on
+                    judged, text, pause = None, None, take.pause
+                if take.talk and judged is None and spoke_at is not None and total - spoke_at > JUDGE * RATE and self._write_down:
+                    whole = np.concatenate(audio)
+                    judged, text = spoke_at, self._transcribe(whole)
+                    pause = self._wait_after(text, whole, take.pause)
+                if spoke_at is not None and total - spoke_at > pause * RATE:
                     break
                 if spoke_at is None and total > take.patience * RATE:
                     break
@@ -852,11 +946,12 @@ class Voice:
             if not audio or not self._tell(take, "transcribing"):
                 return
             loader.join()
-            text = self._transcribe(np.concatenate(audio))
+            if text is None or take.end.is_set():
+                text = self._transcribe(np.concatenate(audio))
             self._tell(take, "text" if text else "nothing_heard", text or None)
         except Exception as e:             # shown in the app, never a crash
             print(f"voice: listening failed: {type(e).__name__}: {e}", file=sys.stderr)
-            self._tell(take, "error", "Juno couldn't use the microphone. Check that one is plugged in "
+            self._tell(take, "error", "Your device stopped sending sound. Try again." if self.far else "Juno couldn't use the microphone. Check that one is plugged in "
                                       "and that Windows lets desktop apps use it.")
         finally:
             self._finish(take)
@@ -898,7 +993,7 @@ class Voice:
                 self._waker = None
 
     def _free(self) -> bool:
-        return not (self._take or self._guard or self._reading) and time.monotonic() >= self._rest_until
+        return not (self._take or self._guard or self._reading or self.far) and time.monotonic() >= self._rest_until
 
     def _wait_for_name(self, end, source) -> None:
         while not end.is_set():
@@ -951,8 +1046,8 @@ class Voice:
                 continue
             looks, looked = looks + 1, total
             text = self._transcribe(np.concatenate(audio), quick=True)
-            if looks <= len(FIRST_LOOKS) and NAME.match(text) and not about:
-                return self._called(end, blocks, audio)
+            if looks <= len(FIRST_LOOKS) and (NAME.match(text) or BLURRED.fullmatch(text)) and not about:
+                return self._called(end, blocks, audio, first=text)
             if _amid(text) and not about:
                 return self._called(end, blocks, audio, amid=True, first=text)
             about = bool(ABOUT_IT.search(text)) # the same word is in the next look too
@@ -969,6 +1064,7 @@ class Voice:
         threading.Thread(target=self._warm_mouth, daemon=True).start()
         total = checked = spoke_at = 0
         shown, longer = 0.0, False         # longer: more than the name was said
+        judged, pause = -1, PAUSE - .4
         alone = 0                          # when it was clear that only the name was said, so far
         loud = .5 * self._loudest(audio) if amid else 0.0
         text = None
@@ -989,7 +1085,10 @@ class Voice:
                 spoke_at, longer = total, longer or bool(alone) or total > .8 * RATE
             if total - alone > (AFTER_NAME if amid or not longer else LONGEST) * RATE:
                 break
-            if total - spoke_at <= (PAUSE - .4 if longer else .8) * RATE or (alone and not longer):
+            if longer and not amid and judged != spoke_at and total - spoke_at > JUDGE * RATE:
+                judged, whole = spoke_at, np.concatenate(audio)
+                pause = self._wait_after(self._transcribe(whole, quick=True), whole, PAUSE - .4)
+            if total - spoke_at <= ((pause if judged == spoke_at else PAUSE - .4) if longer else .8) * RATE or (alone and not longer):
                 continue
             text = self._after_name(audio, amid, alone, longer, total - spoke_at, first)
             if text is None or text:       # not its name after all, or something to do
@@ -1013,6 +1112,8 @@ class Voice:
             before, now = _amid(first), NAME.match(text) or _amid(text)
             if before and (not now or len(first) - before.end() > len(text) - now.end()):
                 text = first
+        if not alone and (BLURRED.fullmatch(text) or BLURRED.fullmatch(first) and len(text.split()) <= 2):
+            self._emit("blurred")          # stops the task, if there is one; otherwise it goes on as usual
         name = NAME.match(text) or (_amid(text) if amid else None)     # once more, now that all of it has been heard
         if not name and not alone:
             # It was its name the first time, and "Juno" can turn into "Journal" the second.
@@ -1056,7 +1157,7 @@ class Voice:
     def guard(self, source: Iterable[np.ndarray] | None = None, stop_only: bool = False) -> None:
         """Keep an ear open while working or reading aloud, until you say something, or only for "Juno, stop"."""
         with self._lock:
-            if self._closed or self._guard or self._take:
+            if self._closed or self._guard or self._take or self.far:
                 return
             guard = self._guard = _Guard(stop_only)
             guard.thread = threading.Thread(target=self._watch, args=(guard, source), daemon=True)
@@ -1285,7 +1386,7 @@ class Voice:
                 put(e)
 
         started, mood, shown = False, "", 0.0
-        out = None
+        out, far = None, self.far
         try:
             threading.Thread(target=prepare, daemon=True).start()
             while current():
@@ -1301,7 +1402,7 @@ class Voice:
                 if not len(audio):
                     continue
                 if out is None:
-                    out = _Silence(rate) if self._silent else self._open(
+                    out = _Far(rate, self._emit) if far else _Silence(rate) if self._silent else self._open(
                         "OutputStream", device=self.speaker, channels=1, samplerate=rate, dtype="float32", latency=AHEAD)
                     self._wait_for_mic()
                     out.start()
@@ -1351,7 +1452,7 @@ class Voice:
             print(f"voice: reading failed: {type(e).__name__}: {e}", file=sys.stderr)
             self._emit("error", "Juno couldn't read the answer aloud.")
         finally:
-            if out is not None and not self._silent:
+            if out is not None and not self._silent and not far:
                 self._shut(out)
             with self._lock:
                 self._reading -= 1
@@ -1412,6 +1513,8 @@ def serve(args) -> None:
         except (ValueError, KeyError, TypeError):
             print("voice: ignored a line that isn't an order", file=sys.stderr)
             continue
+        if do in ("say", "start"):         # said every time, so that this PC's mic is never opened by mistake
+            voice.far = order.get("far") is True
         if do == "say":
             if skip:
                 continue
@@ -1427,7 +1530,7 @@ def serve(args) -> None:
             voice.hush()
             finish_pieces()
             if do == "start":
-                voice.start(patience=number(order, "wait", GIVE_UP), pause=number(order, "pause", PAUSE))
+                voice.start(patience=number(order, "wait", GIVE_UP), pause=number(order, "pause", PAUSE), talk=order.get("answer") is True)
                 threading.Thread(target=voice._warm_mouth, daemon=True).start()   # the answer is read aloud
         elif do == "set":
             name = str(order.get("voice") or voice.voice)
@@ -1442,8 +1545,11 @@ def serve(args) -> None:
             voice.unguard()
         elif do == "stop":
             voice.stop()
+        elif do == "feed":
+            voice.feed(base64.b64decode(str(order.get("pcm") or "")))
         elif do == "cancel":
             voice.cancel()
+            voice.far = False
         elif do == "close":
             break
         else:

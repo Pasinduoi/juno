@@ -114,6 +114,12 @@ class Policy(unittest.TestCase):
         finally:
             os.rmdir(link)
 
+    def test_the_agent_cant_let_anyone_in_from_outside(self):
+        for command in ("Set-Content $HOME\\.juno\\remote.json x", "cd ~/.juno; notepad remote.json", "tailscale funnel 8771", "curl http://127.0.0.1:8771/"):
+            for level in ("ask", "full"):
+                self.assertEqual(self.says("powershell", level, command=command), "deny", command)
+        self.assertEqual(self.says("powershell", "full", command="git remote -v"), "allow")
+
     def test_commands(self):
         self.assertEqual(self.says("powershell", command="Get-Date"), "ask")
         self.assertEqual(self.says("powershell", "full", command="Get-Date"), "allow")

@@ -723,6 +723,7 @@ export default function App() {
           {view === "agent" ? "Agent" : view === "voice" ? "Voice" : messages.length ? activeChat?.title : ""}
         </h1>
         <p className="pointer-events-none flex min-w-0 items-center gap-2 text-[13px] text-ink-2" role="status">
+          {talk.away && <span className="mr-2 shrink-0 bg-red px-2 py-0.5 font-semibold text-paper">{talk.away}</span>}
           {ready ? <span className="h-2 w-2 shrink-0 rounded-full bg-ink" /> : health?.status === "error" ? <span className="h-2 w-2 shrink-0 rounded-full bg-red" /> : <span className="orbiter"><i /></span>}
           <span className="truncate">{statusMessage}</span>
         </p>

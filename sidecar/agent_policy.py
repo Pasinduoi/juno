@@ -58,6 +58,9 @@ _RESERVED = re.compile(r"^(con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(\..*)?$
 
 _MEMORY_FILES = re.compile(r"\.juno\b.{0,80}?(\bmemory\b|\*)|\bcues\.md\b", re.IGNORECASE | re.DOTALL)
 
+# Who may reach Juno from outside is only decided in its own Settings (sidecar/remote.py).
+_AWAY = re.compile(r"\.juno\b.{0,80}?\bremote\b|\bremote\.json\b|\b(8447|8771)\b", re.IGNORECASE | re.DOTALL)
+
 
 @dataclass
 class Context:
@@ -260,6 +263,8 @@ def _judge(ctx: Context, tool: str, args: dict) -> Verdict:
             return Verdict("deny", "A command is needed.")
         if _MEMORY_FILES.search(command):  # by hand, it would get around the checks
             return Verdict("deny", "Juno's memory is changed with the memory tool, not with commands.")
+        if _AWAY.search(command):
+            return Verdict("deny", "Reaching Juno from other devices is only changed by the user, in Settings, Away.")
         if ctx.level != "full":
             return Verdict("ask", "Commands run with your full access to this PC.", command)
         return Verdict("allow", "", command)

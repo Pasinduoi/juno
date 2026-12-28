@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:remote": "vite build -c vite.remote.config.ts",
     "lint": "eslint .",
     "preview": "vite preview",
     "sidecar": "bash scripts/run-sidecar.sh",

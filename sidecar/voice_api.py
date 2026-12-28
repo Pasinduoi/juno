@@ -8,6 +8,7 @@ memory and 0.5 GB of the graphics card. main.py protects these routes with the a
 from __future__ import annotations
 
 import asyncio
+import base64
 import ctypes
 import json
 import os
@@ -97,11 +98,16 @@ class VoiceProcess:
         self._unused: threading.Timer | None = None
         self.listeners: set[Callable[[dict], None]] = set()
         self.talk: Talk | None = None
+        self.far_line: Callable[[dict], None] | None = None  # that device's listener, which isn't a window here
+        self.far_ear: Callable[[int, bytes], None] | None = None  # plays Juno's voice on another device
 
     def _tell(self, event: dict) -> None:
         if self.talk and self.talk.on_voice(event):
             return
         self.show(event)
+
+    def windows(self) -> bool:
+        return bool(self.listeners - {self.far_line})
 
     def show(self, event: dict) -> None:
         for listener in list(self.listeners):
@@ -117,10 +123,17 @@ class VoiceProcess:
             self._wait_for_use(False)
             self._write(order)
 
+    def feed(self, pcm: bytes) -> None:
+        """What another device's mic hears, while a conversation is held there."""
+        if self.talk and self.talk.far and self.talk.phase in ("starting", "listening"):
+            with self._lock:
+                if self._process and self._process.poll() is None:
+                    self._write({"do": "feed", "pcm": base64.b64encode(pcm).decode()})
+
     def _set(self) -> dict:
         """What to use from now on. Its name only counts while the window is there."""
         settings = load_settings()
-        return {"do": "set", "voice": settings.voice, "speed": settings.speed, "wake": settings.wake and bool(self.listeners)}
+        return {"do": "set", "voice": settings.voice, "speed": settings.speed, "wake": settings.wake and self.windows()}
 
     def settings_changed(self) -> None:
         """Also when the window opens or closes, or the program has ended."""
@@ -166,6 +179,10 @@ class VoiceProcess:
             try:
                 event = json.loads(line)
             except ValueError:
+                continue
+            if event.get("event") == "sound":
+                if ear := self.far_ear:
+                    ear(int(event["rate"]), base64.b64decode(event["pcm"]))
                 continue
             if event.get("event") == "idle":
                 self._wait_for_use(True)
@@ -323,7 +340,7 @@ async def events() -> StreamingResponse:
                     yield ": still here\n\n"
         finally:
             voice.listeners.discard(listener)
-            if not voice.listeners:  # the window is gone: never leave the mic on
+            if not voice.windows() and not talk.far:  # the window is gone: never leave the mic on
                 voice.settings_changed()
                 talk.end()
                 voice.order({"do": "cancel"}, start=False)

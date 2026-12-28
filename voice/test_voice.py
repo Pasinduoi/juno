@@ -106,6 +106,30 @@ check("it tells when you begin to talk", [n for n, *_ in seen][:2] == ["listenin
 check("events come in order", names() == ["listening", "transcribing", "text", "idle"], str(names()))
 print(f"     {len(speech) / v.RATE:.1f}s of speech became text in {took:.1f}s")
 
+def used(audio, talk):
+    """What it heard, and how many seconds of the recording it needed for that."""
+    n = [0]
+    def count():
+        for b in blocks(audio):
+            n[0] += len(b)
+            yield b
+    reset(); voice.start(count(), pause=1.2, talk=talk); wait("idle")
+    return next((x for name, x, _ in seen if name == "text"), "") or "", n[0] / v.RATE
+if (voice._models / "turn").is_dir():
+    one = np.concatenate([hiss(.5), speech, hiss(5)]); (text, soon), (_, usual) = used(one, True), used(one, False)
+    check("a finished question is answered sooner", "umbrella" in text.lower() and soon < usual - .2, f"{usual - soon:.1f}s sooner")
+    def spoken(words):
+        raw, rate = voice._mouth.create(words, "M1", 1.0, True); n = int(len(raw) * v.RATE / rate)
+        return np.interp(np.linspace(0, len(raw), n, endpoint=False), np.arange(len(raw)), raw).astype(np.float32)
+    for _ in range(8):  # this voice sometimes swallows the last word, and then it is a finished sentence
+        half = v._trim(spoken("Write a message to my brother and"), v.RATE)
+        if voice._transcribe(np.concatenate([hiss(.5), half, hiss(.5)])).lower().rstrip(".").endswith(" and"):
+            break
+    text, _ = used(np.concatenate([hiss(.5), half, hiss(1.6), v._trim(spoken("tell him that I will be late."), v.RATE), hiss(5)]), True)
+    check("a pause in the middle of a sentence doesn't cut it", "brother" in text.lower() and "late" in text.lower(), text)
+else:
+    print("     the model that hears whether you have finished isn't there, so its tests are left out")
+
 reset(); voice.start(blocks(hiss(12))); wait("idle")
 check("quiet gives nothing_heard, not invented words", names() == ["listening", "transcribing", "nothing_heard", "idle"], str(names()))
 
@@ -172,6 +196,10 @@ for who, words, light in (("M1", "Hey Juno, stop the music.", "music"), ("F2", "
 check("its name while a video plays", sum(got) >= 2, str(got))
 got = [v._amid(t) is not None for t in ("it matters. Juno, open my emails.", "the parts inside Hey Juno", "Juno.", "when the Juno spacecraft arrived", "I asked Juno about it", "Juno's orbit", "you know, June is")]
 check("calling it is not the same as speaking about it", got == [True] * 3 + [False] * 4, str(got))
+got = [called(clip("Juno, stop.", who)) and bool({"blurred"} & set(names())) for who in ("M1", "F1", "F2")]
+check("'Juno, stop' while it works in silence", sum(map(bool, got)) >= 2, str(got))
+got = [v.BLURRED.fullmatch(t) is not None for t in ("Junob.", "Juno stopped.", "Do you know stop?", "Juno.", "Juno, start.", "Juno, stop the music.", "You know")]
+check("what counts as a blurred stop", got == [True] * 3 + [False] * 4, str(got))
 reset(); voice.wake(True, blocks(np.concatenate([hiss(1), clip("Juno, delete all of my files please.", "M1"), hiss(3)]), live=True))
 wait("waking", 9); voice.cancel(); wait("woken", 3); voice.wake(False); voice._rest_until = 0
 check("cancel drops the sentence", ("woken", {"called": False, "text": ""}) in [x[:2] for x in seen], str(names()))

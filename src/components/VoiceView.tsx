@@ -7,7 +7,7 @@ import { MicGlyph } from "./Glyphs";
 import { Markdown } from "./Markdown";
 import { RingChart } from "./RingChart";
 import { Switch } from "./Switch";
-import { doing } from "./agent/RunView";
+import { doing } from "./agent/steps";
 
 interface Props {
   talk: Talk;
@@ -27,7 +27,7 @@ const TITLES: Record<Talk["phase"], string> = {
 const HINTS: Record<Talk["phase"], string> = {
   off: "Ask something, or tell Juno what to do on your PC. It answers out loud, then listens again.",
   starting: "", listening: "Pause when you're done, or press the mic.", writing: "",
-  working: "Press the mic to add something.", speaking: "Say “Juno, stop”, or press the mic.",
+  working: "Press the mic to add something.", speaking: "Say “Juno, stop” to end it, or press the mic.",
 };
 
 const FLOW_HINTS: Partial<typeof HINTS> = {
@@ -79,6 +79,7 @@ export function VoiceView({ talk, converse, run, agent, ready, installed, onStep
     );
   }
 
+  const far = talk.far === true && on;
   const title = asking && phase !== "listening" ? "I need your OK" : wake && !on ? "Say “Juno”, or press the mic" : TITLES[phase];
   // Words need room below, so Saturn moves up and gets smaller.
   const words = asking || talk.heard !== "";
@@ -99,7 +100,7 @@ export function VoiceView({ talk, converse, run, agent, ready, installed, onStep
         <div className={`pointer-events-auto mx-auto w-full px-6 pb-8 text-center ${words ? "max-w-[688px] pt-3" : "mt-auto max-w-[900px]"}`}>
           <div role="status">
             <h2 className={`font-serif leading-[.98] ${words ? "text-[40px]" : "text-[60px] max-lg:text-[48px]"}`}>{title}</h2>
-            <p className="mx-auto mt-3 min-h-[21px] max-w-md text-[14px] text-ink-2">{locked ? "The model is still loading." : now}</p>
+            <p className="mx-auto mt-3 min-h-[21px] max-w-md text-[14px] text-ink-2">{locked ? "The model is still loading." : far ? "You are talking on another device. Press the mic to go on here." : now}</p>
             {talk.note && <p className="rise mx-auto mt-2 max-w-md text-[14px] font-semibold text-red-deep">{talk.note}</p>}
           </div>
 

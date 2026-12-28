@@ -70,6 +70,7 @@ from pydantic import BaseModel, Field
 import chat_extras
 import chat_memory
 import engine
+import remote
 import voice_api
 from agent import manager as agent_manager
 from agent_api import router as agent_router
@@ -152,6 +153,7 @@ def _load_model_sync() -> None:
 async def lifespan(_app: FastAPI):
     agent_manager.start()
     voice_api.use_hotkeys()
+    remote.remote.start()
     if MODEL_PATH:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, _load_model_sync)
@@ -206,6 +208,7 @@ app.add_middleware(
 )
 app.include_router(agent_router)
 app.include_router(voice_api.router)
+app.include_router(remote.router)
 
 
 @app.get("/health")

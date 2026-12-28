@@ -231,7 +231,7 @@ def _refusal(process: str) -> str:
     return ""
 
 
-def _capture(hwnd: int | None, w: int, h: int, draw, width: int, hide=lambda: []) -> str:
+def _capture(hwnd: int | None, w: int, h: int, draw, width: int, hide=lambda: [], quality: int = 85) -> str:
     """A picture as base64 JPEG. `draw` puts it into the memory it is given; what `hide` marks is painted black."""
     from PIL import Image
 
@@ -256,7 +256,7 @@ def _capture(hwnd: int | None, w: int, h: int, draw, width: int, hide=lambda: []
     if w > width:
         image = image.resize((width, round(h * width / w)), Image.LANCZOS)
     out = io.BytesIO()
-    image.save(out, "JPEG", quality=85)
+    image.save(out, "JPEG", quality=quality)
     return base64.b64encode(out.getvalue()).decode()
 
 
@@ -340,6 +340,22 @@ def screen_pictures() -> tuple[str, list[str]]:
             place = ("Left", "Right")[i] if len(monitors) == 2 and monitors[0][0] != monitors[1][0] else f"Number {i + 1} from the left"
             lines.append(f"Picture {i + 1}: {place} monitor, showing {here[0] if here else 'the desktop'}.")
     return " ".join([*lines, f"The user is working in {front}."]), pictures
+
+
+def monitor_picture(i: int) -> tuple[int, bytes]:
+    """How many monitors there are, and a picture of one, for the owner's own device. Private windows are black."""
+    Desktop._check_unlocked()
+    blocked, _ = screen_in_front()
+    if blocked:
+        raise DesktopError("Hidden while a password or sign-in window is in front.")
+    _user.SetThreadDpiAwarenessContext(-4)
+    monitors = _monitors()
+    left, top, right, bottom = area = monitors[i % len(monitors)]
+    w, h = right - left, bottom - top
+    before = _on_screen()
+    picture = _capture(None, w, h, lambda memory, screen: _gdi.BitBlt(memory, 0, 0, w, h, screen, left, top, 0x40CC0020), 1280, lambda: [
+        m for m in (hidden_parts(area, seen) for seen in (before, _on_screen())) if m], 60)
+    return len(monitors), base64.b64decode(picture)
 
 
 def _app_name(process: str) -> str:

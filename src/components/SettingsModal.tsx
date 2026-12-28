@@ -5,6 +5,7 @@ import { THEMES, type Theme } from "../lib/theme";
 import { FolderPicker } from "./agent/FolderPicker";
 import { LevelPicker } from "./agent/LevelPicker";
 import type { VoiceControls } from "../lib/voice";
+import { AwaySettings } from "./AwaySettings";
 import { BackgroundSettings } from "./BackgroundSettings";
 import { CloseGlyph } from "./Glyphs";
 import { MemorySettings } from "./MemorySettings";
@@ -16,6 +17,7 @@ const CATEGORIES = [
   { id: "memory", label: "Memory" },
   { id: "voice", label: "Voice" },
   { id: "background", label: "Background" },
+  { id: "away", label: "Away" },
   { id: "look", label: "Look" },
 ] as const;
 type CategoryId = (typeof CATEGORIES)[number]["id"];
@@ -177,6 +179,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <>
                 <Heading title="Background" about="What Juno does when its window is closed." />
                 {open && <BackgroundSettings />}
+              </>
+            )}
+
+            {category === "away" && (
+              <>
+                <Heading title="Away" about="Talk to Juno and run tasks from your phone or another computer. It only works on your own devices, over your private Tailscale network." />
+                {open && <AwaySettings />}
               </>
             )}
 
