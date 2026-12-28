@@ -1549,7 +1549,7 @@ def serve(args) -> None:
             voice.feed(base64.b64decode(str(order.get("pcm") or "")))
         elif do == "cancel":
             voice.cancel()
-            voice.far = False
+            voice.far = order.get("far") is True
         elif do == "close":
             break
         else:

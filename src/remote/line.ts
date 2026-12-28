@@ -13,19 +13,31 @@ class Sound {
   private mic: MediaStream | null = null;
   private playing = new Set<AudioBufferSourceNode>();
   private until = 0;
+  private nodes: AudioNode[] = [];
   private levels: { at: number; level: number }[] = [];
   onSound: (pcm: ArrayBuffer) => void = () => {};
   wanted = false;
 
   async open() {
+    // After a call or a locked screen a phone may never wake the old one up, so then it gets a new one.
+    if (this.ctx && !(await this.awake(this.ctx))) this.end();
     this.ctx ??= new AudioContext({ latencyHint: "interactive" });
-    await this.ctx.resume();
-    if (this.mic?.active) return;
+    void this.ctx.resume();
+    if (this.mic?.active && this.nodes.length) return;
     this.mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     await this.ctx.audioWorklet.addModule("/mic.js");
     const node = new AudioWorkletNode(this.ctx, "mic", { numberOfOutputs: 0 });
     node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => { if (this.wanted && !this.speaking) this.onSound(e.data); };
-    this.ctx.createMediaStreamSource(this.mic).connect(node);
+    const source = this.ctx.createMediaStreamSource(this.mic);
+    source.connect(node);
+    this.nodes = [source, node];  // held on to, because Safari may otherwise clear them away
+    if (!(await this.awake(this.ctx))) throw new Error("no sound");
+  }
+
+  private async awake(ctx: AudioContext) {
+    if (ctx.state === "running") return true;
+    await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => window.setTimeout(r, 1200))]);
+    return (ctx.state as string) === "running";
   }
 
   get speaking() { return this.ctx !== null && this.ctx.currentTime < this.until; }
@@ -59,7 +71,7 @@ class Sound {
   hush() { this.playing.forEach((n) => { try { n.stop(); } catch { /* it had ended */ } }); this.playing.clear(); this.levels = []; this.until = 0; }
 
   /** Lets go of the mic, so that the device shows it is off. */
-  close() { this.wanted = false; this.mic?.getTracks().forEach((t) => t.stop()); this.mic = null; }
+  close() { this.wanted = false; this.nodes.forEach((n) => n.disconnect()); this.nodes = []; this.mic?.getTracks().forEach((t) => t.stop()); this.mic = null; }
   end() { this.hush(); this.close(); void this.ctx?.close(); this.ctx = null; }
 }
 
@@ -72,11 +84,13 @@ export function useLine(token: string, onLocked: () => void) {
   const [usable, setUsable] = useState(false);
   const [online, setOnline] = useState(false);
   const [problem, setProblem] = useState("");
+  const [opening, setOpening] = useState(false);  // from the press until the PC says that it listens
   const [screen, setScreen] = useState<{ url: string; count: number; why: string; allowed: boolean }>({ url: "", count: 1, why: "", allowed: false });
   const socket = useRef<WebSocket | null>(null);
   const audio = useRef<Sound | null>(null);
   const locked = useRef(onLocked);
   const monitor = useRef(-1);
+  const press = useRef(0);
   useEffect(() => { locked.current = onLocked; });
 
   const send = useCallback((order: Order) => { if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(order)); }, []);
@@ -105,16 +119,18 @@ export function useLine(token: string, onLocked: () => void) {
         const m = JSON.parse(e.data);
         if (m.event === "talk") {
           setTalk(m);
+          if (m.far && m.phase === "listening") setOpening(false);
           ears.wanted = m.far && (m.phase === "starting" || m.phase === "listening");
           if (!m.far || m.phase === "off") ears.close();
         } else if (m.event === "level") {
           if (!ears.speaking) { sound.level = Number(m.value ?? 0); sound.at = performance.now(); }
         } else if (m.event === "run") { setRun(m.run); setUsable(m.usable); setScreen((s) => ({ ...s, allowed: m.screen })); }
         else if (m.event === "screen") setScreen((s) => ({ ...s, why: m.why, url: m.why ? "" : s.url }));
-        else if (m.event === "problem") setProblem(m.message);
+        else if (m.event === "problem") { setProblem(m.message); setOpening(false); ears.close(); }
       };
       ws.onclose = (e) => {
         setOnline(false);
+        setOpening(false);
         setTalk((t) => ({ ...t, phase: "off" }));
         ears.hush(); ears.close();
         if (over) return;
@@ -148,17 +164,37 @@ export function useLine(token: string, onLocked: () => void) {
     return () => clearTimeout(id);
   }, [problem]);
 
+  const listening = talk.far === true && talk.phase === "listening";
   const tap = useCallback(async () => {
     setProblem("");
+    if (listening) return send({ do: "tap" });  // that was everything
+    setOpening(true);
+    const mine = ++press.current;
     try {
       await audio.current!.open();
-    } catch {
-      setProblem("Allow the microphone for this page, or type instead.");
+    } catch (e) {
+      setOpening(false);
+      setProblem(e instanceof DOMException && e.name === "NotAllowedError" ? "The mic is blocked. Allow it for this page in your browser's settings, or type instead." : "The mic didn't start. Press Talk again, or type instead.");
       return;
     }
+    if (press.current !== mine) return audio.current!.close();  // cancelled meanwhile
     audio.current!.hush();
     send({ do: "tap" });
+  }, [send, listening]);
+
+  const cancel = useCallback(() => {
+    press.current++;
+    setOpening(false);
+    audio.current!.close();
+    send({ do: "end" });
   }, [send]);
+
+  // The voice program can need some seconds to start. After that, say so.
+  useEffect(() => {
+    if (!opening) return;
+    const id = window.setTimeout(() => { setOpening(false); setProblem("Your PC didn't start listening. Press Talk again."); }, 25_000);
+    return () => clearTimeout(id);
+  }, [opening]);
 
   const watch = useCallback((n: number) => {
     monitor.current = n;
@@ -166,5 +202,5 @@ export function useLine(token: string, onLocked: () => void) {
     if (n < 0) setScreen((s) => ({ ...s, url: "", why: "" }));
   }, [send]);
 
-  return { talk, run, usable, online, problem, screen, send, tap, watch };
+  return { talk, run, usable, online, problem, screen, opening, send, tap, cancel, watch };
 }

@@ -225,9 +225,9 @@ def _on_agent(run: str, kind: str, text: str = "") -> None:
         return
     data = manager.runs[run].data if run in manager.runs else {}
     if kind == "ask":
-        talk.announce("A task needs your OK. It's on the screen.")
+        talk.announce("A task needs your OK. It's on the screen.", run=run)
     elif (data.get("finished") or 0) - (data.get("working_since") or data.get("started") or 0) >= LONG_TASK and (words := summary(data)):
-        talk.announce(words)
+        talk.announce(words, run=run)
 
 
 def _on_reminder(item: dict, late: bool) -> None:

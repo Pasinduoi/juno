@@ -227,6 +227,53 @@ class Away(unittest.TestCase):
         talk.tap(far=True)  # taken over from the phone
         self.assertEqual((orders[-1]["do"], orders[-1]["far"], talk.far), ("start", True, True))
 
+    def test_what_was_asked_from_the_phone_is_never_read_out_here(self):
+        def here():
+            return [o["text"].strip() for o in orders if o["do"] == "say" and not o.get("far")]
+        def there():
+            return [o["text"].strip() for o in orders if o["do"] == "say" and o.get("far")]
+        for how in ("said", "written"):
+            orders, agent = [], mock.Mock(runs={})
+            agent.add.return_value = {"id": "r1"}
+            talk = Talk(lambda o, start=True: orders.append(o), agent, lambda e: None)
+            talk.visitor("iPhone is connected")
+            if how == "said":
+                talk.tap(far=True)
+                for e in ({"event": "listening"}, {"event": "transcribing"}, {"event": "text", "text": "tidy my downloads"}, {"event": "idle"}):
+                    talk.on_voice(e)
+            else:
+                talk.typed("tidy my downloads")
+            talk.visitor("")
+            talk.leave()                                    # the phone locks while it works
+            talk.announce("I tidied them.", run="r1")
+            self.assertEqual((here(), there()), ([], []), how)
+            talk.visitor("iPhone is connected")             # and comes back
+            talk.announce("All done.", run="r1")
+            self.assertEqual((here(), there()), ([], ["All done."]), how)
+            orders.clear()
+            talk.on_voice({"event": "speaking"})
+            talk.on_voice({"event": "idle"})
+            self.assertEqual(orders, [{"do": "cancel"}])    # the PC listens for its name again
+            talk.announce("Another task is done.", run="r2")
+            self.assertEqual((here(), there()), ([], ["Another task is done."]))
+            talk.on_voice({"event": "idle"})
+            talk.tap()                                      # used here again
+            talk.end()
+            orders.clear()
+            talk.announce("Reminder: tea.", soon=True)
+            self.assertEqual((here(), there()), (["Reminder: tea."], []))
+
+    def test_the_pc_doesnt_listen_for_its_name_during_a_phone_conversation(self):
+        orders = []
+        talk = Talk(lambda o, start=True: orders.append(o), mock.MagicMock(runs={}), lambda e: None)
+        talk.tap(far=True)
+        talk.on_voice({"event": "listening"})
+        talk._live = True
+        talk.typed("and the calculator")
+        self.assertEqual([o.get("far") for o in orders if o["do"] == "cancel"], [True])
+        talk.end()
+        self.assertEqual([o.get("far") for o in orders if o["do"] == "cancel"], [True, None])
+
     def test_written_instead_of_said(self):
         agent = mock.Mock(runs={})
         agent.add.return_value = {"id": "r1"}

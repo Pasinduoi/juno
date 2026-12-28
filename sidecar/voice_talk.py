@@ -89,8 +89,10 @@ class Talk:
         self._manager, self._tell_window = manager, tell
         # A conversation from another device uses that device's mic and speaker, never this PC's.
         self.far = False
+        self._was_far = False  # Juno was last used from there, so what comes later belongs there too
+        self._far_news = False  # ...and is being said there now
         self.away = ""  # the device that is connected, and whether it watches the screen; this PC's window shows it
-        self._order = lambda o, start=True: order({**o, "far": True} if self.far and o["do"] in ("start", "say") else o, start=start)
+        self._order = lambda o, start=True: order({**o, "far": True} if self.far and o["do"] in ("start", "say", "cancel") else o, start=start)
         self._lock = threading.RLock()
         self.phase, self.run, self.heard, self.note = "off", "", "", ""
         self._live = False  # the agent is working on what was said
@@ -127,6 +129,7 @@ class Talk:
     def tap(self, far: bool = False) -> None:
         """The big mic: starts, finishes what is being said, or interrupts Juno to say something."""
         with self._lock:
+            self._was_far = far
             if far != self.far:
                 self.end()  # it goes on where you are now
                 self.far = far
@@ -168,10 +171,9 @@ class Talk:
                 return
             self._reading, self._next, self._skip_idle, self.note = "", "", False, note
             self._hearing = self._waking = self._ending = False
-            self.phase = "off"
+            self.phase, self.far = "off", False
             for do in ("cancel", "hush", "say_end"):
                 self._order({"do": do}, start=False)
-            self.far = False
             self._show()
             self._manager.drop_prepared()
             self._tell_news()
@@ -194,6 +196,7 @@ class Talk:
             text = text.strip()
             if not text:
                 return
+            self._was_far = True
             if self.phase != "off":
                 if self.phase in ("starting", "listening", "writing"):
                     self._skip_idle = True
@@ -234,10 +237,12 @@ class Talk:
                 if self._reading:
                     self._guard_stop()
 
-    def announce(self, text: str, soon: bool = False) -> None:
+    def announce(self, text: str, soon: bool = False, run: str = "") -> None:
         """Says something that isn't part of a conversation, once nobody is talking. `soon` doesn't
         wait for the end of a conversation, or for the agent to finish its work."""
         with self._lock:
+            if run and run == self.run and self._was_far and not self.away:
+                return  # asked for on a device that is gone: it is on its page, and never read out in the room here
             (self._soon if soon else self._news).append(text)
             self._tell_news()
             self._interject()
@@ -260,7 +265,8 @@ class Talk:
     def _tell_news(self) -> None:
         if (self._news or self._soon) and self.phase == "off" and not self._chat_voice:
             text, self._news, self._soon = "\n".join([*self._soon, *self._news]), [], []
-            self._order({"do": "say", "text": text + "\n"})
+            self._far_news = self._was_far and self.away != ""
+            self._order({"do": "say", "text": text + "\n", **({"far": True} if self._far_news else {})})
             self._order({"do": "say_end"})
 
     def fresh(self) -> None:
@@ -293,6 +299,7 @@ class Talk:
                 self._waking = True
             elif self.phase == "off" and not self._chat_voice:
                 if self._usable():
+                    self._was_far = False
                     self._waking, self._quiet, self.note = True, 0, ""
                     self._show("listening")
                     self._manager.prepare(self.run)
@@ -317,6 +324,9 @@ class Talk:
                 self._chat_voice = True
             elif kind == "idle":
                 self._chat_voice = False
+                if self._far_news:  # this PC may listen for its name again
+                    self._far_news = False
+                    self._order({"do": "cancel"}, start=False)
                 self._tell_news()
             return kind in ("hearing", "resume", "said", "began")
         if kind == "began":

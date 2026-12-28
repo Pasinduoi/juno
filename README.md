@@ -98,7 +98,7 @@ The agent remembers what you tell it to ("remember that I take oat milk", "when 
 
 ## Away from the PC
 
-Settings, **Away** opens a page for your own phone and computers: tap Saturn and talk, or type, and Juno works on this PC. It is off until you turn it on, and needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
+Settings, **Away** opens a page for your own phone and computers: press Talk or type, and Juno works on this PC. Saturn's rings show who is talking. It is off until you turn it on, and needs [Tailscale](https://tailscale.com/download) on both, signed in to the same account.
 
 1. In Settings, Away, turn on **Reach Juno from my other devices**, and choose **Add a device**.
 2. Scan the code with the phone and choose **Pair this device**. On an iPhone, Share, **Add to Home Screen** makes it an app.
