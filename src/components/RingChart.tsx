@@ -37,11 +37,13 @@ function wave(angle: number, t: number): number {
   return ends * swell * (0.5 * Math.sin(angle * 9 + t * 3.1) + 0.32 * Math.sin(angle * 16 - t * 4.3 + 1) + 0.18 * Math.sin(angle * 27 + t * 5.7 + 2));
 }
 
-/** Saturn, whose rings carry the sound: your voice runs in to the planet in red, Juno's runs out from it. */
-export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase"] }) {
+/** Saturn, whose rings carry the sound: your voice runs in to the planet in red, Juno's runs out from it.
+    Soft is for behind words: CSS blurs it, so it is drawn small, which costs far less. */
+export const RingChart = memo(function RingChart({ phase, soft = false }: { phase: Talk["phase"]; soft?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const moons = useRef<(HTMLDivElement | null)[]>([]);
   const now = useRef(phase);
+  const small = useRef(soft);
   const wake = useRef(() => {});
 
   useEffect(() => {
@@ -117,7 +119,7 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
     };
 
     const draw = (t: number) => {
-      const size = (window.devicePixelRatio || 1) * (large.matches ? 1.25 : 1);
+      const size = small.current ? 0.5 : (window.devicePixelRatio || 1) * (large.matches ? 1.25 : 1);
       if (el.width !== Math.round(W * size)) { el.width = Math.round(W * size); el.height = Math.round(H * size); }
       g.setTransform(size, 0, 0, size, (W / 2) * size, (H / 2) * size);
       g.clearRect(-W / 2, -H / 2, W, H);
@@ -147,7 +149,7 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
       if (p !== "off" || work > 0.01 || heard.some((h) => h > 0.004)) next();
     };
     const next = () => { if (!frame && !still) frame = requestAnimationFrame(tick); };
-    wake.current = next;
+    wake.current = () => { draw(last / 1000); next(); };
 
     const paint = () => { colours(); draw(last / 1000); };
     planet.onload = paint;
@@ -160,7 +162,7 @@ export const RingChart = memo(function RingChart({ phase }: { phase: Talk["phase
     return () => { cancelAnimationFrame(frame); wake.current = () => {}; planet.onload = null; theme.disconnect(); window.removeEventListener("resize", paint); };
   }, []);
 
-  useEffect(() => { now.current = phase; wake.current(); }, [phase]);
+  useEffect(() => { now.current = phase; small.current = soft; wake.current(); }, [phase, soft]);
 
   return (
     <div className="chart" aria-hidden>

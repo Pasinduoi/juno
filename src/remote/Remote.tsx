@@ -63,9 +63,9 @@ function Question({ ask, onAnswer }: { ask: FarRun["approvals"][number]; onAnswe
   );
 }
 
-/** Only to look at: its rings show who is talking, and how loud. */
-function Saturn({ phase, size }: { phase: Talk["phase"]; size: "home" | "voice" | "work" }) {
-  return <div className="far-stage" data-size={size} aria-hidden><div className="far-planet"><RingChart phase={phase} /></div></div>;
+/** Only to look at: its rings show who is talking, and how loud. Behind words it is faint and blurred. */
+function Saturn({ phase, size }: { phase: Talk["phase"]; size: "home" | "voice" | "work" | "behind" }) {
+  return <div className="far-stage" data-size={size} data-hears={phase === "listening" || undefined} aria-hidden><div className="far-planet"><RingChart phase={phase} soft={size === "behind"} /></div></div>;
 }
 
 const IDEAS = ["What's open on my PC?", "Give me today's news", "What can you do for me?"];
@@ -86,8 +86,26 @@ function Home({ token, onLocked }: { token: string; onLocked: () => void }) {
   const answer = run?.steps.filter((s) => s.kind === "text" && s.text?.trim()).at(-1)?.text;
   const asks = run?.approvals ?? [];
   const begun = talk.heard !== "";
+  const words = begun || asks.length > 0;
   const watching = monitor >= 0;
-  useEffect(() => { thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [answer, talk.heard, did.length, asks.length]);
+  // The newest words stay in view, unless you scrolled up to read.
+  const follow = useRef({ on: true, top: 0 });
+  const scrolled = () => {
+    const el = thread.current!, up = el.scrollTop < follow.current.top;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) follow.current.on = true;
+    else if (up) follow.current.on = false;
+    follow.current.top = el.scrollTop;
+  };
+  useEffect(() => { follow.current.on = true; }, [talk.heard, asks.length]);
+  useEffect(() => { if (follow.current.on) thread.current?.scrollTo({ top: thread.current.scrollHeight, behavior: "smooth" }); }, [answer, talk.heard, did.length, asks.length]);
+  // The keyboard or the PC's screen takes some of the room: then the end stays in view too.
+  useEffect(() => {
+    const el = thread.current;
+    if (!el) return;
+    const room = new ResizeObserver(() => { if (follow.current.on) el.scrollTop = el.scrollHeight; });
+    room.observe(el);
+    return () => room.disconnect();
+  }, [words]);
   useEffect(() => { if (!screen.url) setBig(false); }, [screen.url]);
 
   const look = (n: number) => { setMonitor(n); watch(n); };
@@ -123,8 +141,8 @@ function Home({ token, onLocked }: { token: string; onLocked: () => void }) {
           </figure>
         )}
         <div className="far-talk">
-          {begun || asks.length > 0 ? (
-            <div ref={thread} className="far-thread" aria-label="Conversation">
+          {words ? (
+            <div ref={thread} onScroll={scrolled} className="far-thread" aria-label="Conversation">
               {begun && <p className="rise ml-auto w-fit max-w-[88%] bg-slab px-4 py-2.5 text-[16px] text-on-slab">{talk.heard}</p>}
               {live && did.length > 0 && (
                 <ol className="mt-4 border-l border-rule pl-3 text-[13px] leading-relaxed text-ink-2">
@@ -142,7 +160,7 @@ function Home({ token, onLocked }: { token: string; onLocked: () => void }) {
               </div>
             </div>
           )}
-          <Saturn phase={phase} size={voice ? "voice" : begun || watching ? "work" : "home"} />
+          <Saturn phase={phase} size={words ? "behind" : voice ? "voice" : watching ? "work" : "home"} />
         </div>
       </div>
 
