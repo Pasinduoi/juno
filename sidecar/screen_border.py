@@ -1,4 +1,6 @@
-"""A thin line of moving light around the screen where the agent is using an app.
+"""A soft glow with a faint grid of dots around the screen where the agent is using an app.
+
+It fades inwards, and two lights go around in it slowly.
 
 Four narrow windows, one for each side. They let every click through, never take the
 keyboard and aren't in the taskbar. Drawn here and not in Juno's window, because a
@@ -8,55 +10,117 @@ see-through page as big as the screen costs the graphics card far more.
 from __future__ import annotations
 
 import ctypes
+import math
 import os
 import sys
 import threading
 import time
+from array import array
+from contextlib import contextmanager
 from ctypes import wintypes
 
-THICK = 3  # dots, at normal size
-_FRAME = 1 / 30
-_LAP = 7.0  # seconds for the light to go around
+from PIL import Image, ImageChops, ImageDraw, ImageMath
+
+BAND = 72  # dots, at normal size: how far the glow reaches in
+_GRID = 12  # from one dot of the grid to the next
+_FRAME = 1 / 24
+_LAP = 11.0  # seconds for the light to go around
+_BREATH = 5.0  # seconds from bright to bright
 _COLOUR = (0xEE, 0x54, 0x47)
 _LIGHT = (0xFF, 0xB0, 0x8A)
-_QUIET = .6  # how solid the line is where the light isn't
 _FORGET = 300  # seconds without a step in an app: something went wrong, so don't stay forever
 
 
-def ring(length: int) -> bytes:
-    """The colours along the whole edge of a screen: two lights, each with a tail. BGRA, premultiplied."""
-    out = bytearray()
-    half = max(1, length // 2)
-    for i in range(length):
-        near = (i % half) / half  # from the end of the tail to the light
-        glow = near ** 4 if near < .97 else near ** 4 * (1 - near) / .03  # no hard front
-        solid = _QUIET + (1 - _QUIET) * min(1, glow * 1.4)
-        r, g, b = (c + (light - c) * glow for c, light in zip(_COLOUR, _LIGHT))
-        out += bytes((int(b * solid), int(g * solid), int(r * solid), int(255 * solid)))
-    return bytes(out)
+def light(at: float) -> float:
+    """How bright the edge is at this part of the way around (0 to 1), from 0 to 1.
+    Two soft lights with long tails, and small waves so that the rest isn't even."""
+    near = at * 2 % 1  # from the end of a tail to its light
+    head = near ** 3 if near < .9 else .729 * (1 + math.cos((near - .9) / .1 * math.pi)) / 2
+    return min(1.0, .2 + .06 * math.sin(at * math.tau * 5) + .05 * math.sin(at * math.tau * 8 + 1) + head)
 
 
-def sides(ring_: bytes, tall: bytes, width: int, height: int, thick: int, at: int) -> tuple[bytes, bytes, bytes, bytes]:
-    """The dots of the top, right, bottom and left strip, with the light moved on by `at` dots.
-    The rings hold two laps: `ring_` clockwise for the top, `tall` with each dot repeated for the
-    right. The bottom and the left run the other way, so those are turned around."""
-    total = 2 * (width + height)
-    start = (total - at % total) % total
+def textures(total: int, band: int) -> tuple[Image.Image, Image.Image]:
+    """The glow, and the brighter one that shows through the dots of the grid. As if the whole edge of
+    the screen was one long top side, from its top left corner clockwise. BGRA, premultiplied."""
+    columns = max(2, total // 8)  # it changes slowly along the edge, so every eighth column is enough
+    bright = [light((x + .5) / columns) for x in range(columns)]
+    full = lambda values: Image.frombytes("F", (columns, band), array("f", values).tobytes()).resize((total, band), Image.Resampling.BILINEAR)  # noqa: E731
+    tint = full([level * .75 for _ in range(band) for level in bright])
+    colours = [tint.point(lambda t, c=c, to=to: t * (to - c) + c).convert("L") for c, to in zip(_COLOUR, _LIGHT)]
+    # Without a little noise the fade would have visible steps.
+    noise = Image.effect_noise((total, band), 40).convert("F").point(lambda n: n * .008 - .52)
+    pictures = []
+    for solid, reach, power in ((.6, .9, 2.0), (.95, 1.0, 1.1)):
+        fade = []
+        for y in range(band):
+            for level in bright:
+                left = max(0.0, 1 - (y + .5) / (band * reach * (.55 + .45 * level)))
+                fade.append(255 * solid * (.22 + .78 * level) * left ** power)
+        solid_ = ImageMath.lambda_eval(lambda _: _["max"](_["a"] + _["n"], 0), a=full(fade), n=noise).convert("L")
+        r, g, b = (ImageChops.multiply(c, solid_) for c in colours)
+        lap = Image.merge("RGBA", (b, g, r, solid_))
+        twice = Image.new("RGBA", (2 * total, band))
+        twice.paste(lap, (0, 0))
+        twice.paste(lap, (total, 0))
+        pictures.append(twice)
+    return pictures[0], pictures[1]
 
-    def across(first: int, count: int) -> bytes:
-        first = (start + first) % total
-        return ring_[first * 4:(first + count) * 4]
 
-    def down(first: int, count: int) -> bytes:
-        first = (start + first) % total
-        return tall[first * 4 * thick:(first + count) * 4 * thick]
+def grid(width: int, height: int, scale: float) -> Image.Image:
+    """Where the dots are. White lets the brighter picture through."""
+    pitch, big = max(4, round(_GRID * scale)), 8
+    one = Image.new("L", (pitch * big, pitch * big))
+    middle, half = pitch * big / 2, 1.2 * scale * big
+    ImageDraw.Draw(one).ellipse((middle - half, middle - half, middle + half, middle + half), fill=255)
+    one = one.resize((pitch, pitch), Image.Resampling.BOX)
+    out = Image.new("L", (width, height))
+    for x in range(0, width, pitch):
+        out.paste(one, (x, 0))
+    row = out.crop((0, 0, width, pitch))
+    for y in range(pitch, height, pitch):
+        out.paste(row, (0, y))
+    return out
 
-    def turned(dots: bytes, size: int) -> bytes:
-        kind = ctypes.c_uint32 * (len(dots) // 4)
-        return bytes(kind(*reversed(kind.from_buffer_copy(dots)))) if size else dots
 
-    return (across(0, width) * thick, down(width, height),
-            turned(across(width + height, width), 1) * thick, turned(down(2 * width + height, height), 1))
+class Glow:
+    """The pictures of the four sides for a screen of this size."""
+
+    def __init__(self, width: int, height: int, band: int, scale: float) -> None:
+        self.width, self.height, self.band, self.total = width, height, band, 2 * (width + height)
+        self.longest = max(width, height)
+        pair = [p.crop((0, 0, self.total + self.longest, band)) for p in textures(self.total, band)]
+        # Turned once for each side, because turning them for every picture takes longer than all the rest.
+        way = Image.Transpose
+        self.turned = [pair, *([p.transpose(turn) for p in pair] for turn in (way.ROTATE_270, way.ROTATE_180, way.ROTATE_90))]
+        dots = grid(width, height, scale)
+        self.dots = [dots.crop(box) for box in ((0, 0, width, band), (width - band, 0, width, height),
+                                                (0, height - band, width, height), (0, 0, band, height))]
+        # A corner is cut diagonally between its two sides. This is the part of the side on the left, at the top.
+        self.cut = Image.new("1", (band, band))
+        self.cut.putdata([x < y for y in range(band) for x in range(band)])
+
+    def _side(self, number: int, at: int) -> Image.Image:
+        """0 top, 1 right, 2 bottom, 3 left, from corner to corner."""
+        first = (0, self.width, self.width + self.height, 2 * self.width + self.height)[number]
+        long = self.height if number % 2 else self.width
+        start = (first - at) % self.total
+        if number > 1:  # these run the other way
+            start = self.total + self.longest - start - long
+        box = (0, start, self.band, start + long) if number % 2 else (start, 0, start + long, self.band)
+        glow, bright = (p.crop(box) for p in self.turned[number])
+        glow.paste(bright, (0, 0), self.dots[number])
+        return glow
+
+    def sides(self, at: int) -> list[Image.Image]:
+        """Top and bottom with the corners, right and left without, with the light moved on by `at` dots."""
+        top, right, bottom, left = (self._side(n, at) for n in range(4))
+        b, w, h = self.band, self.width, self.height
+        flip, turn = Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.FLIP_TOP_BOTTOM
+        top.paste(left.crop((0, 0, b, b)), (0, 0), self.cut)
+        top.paste(right.crop((0, 0, b, b)), (w - b, 0), self.cut.transpose(flip))
+        bottom.paste(left.crop((0, h - b, b, h)), (0, 0), self.cut.transpose(turn))
+        bottom.paste(right.crop((0, h - b, b, h)), (w - b, 0), self.cut.transpose(flip).transpose(turn))
+        return [top, right.crop((0, b, b, h - b)), bottom, left.crop((0, b, b, h - b))]
 
 
 class _Info(ctypes.Structure):
@@ -105,14 +169,19 @@ class _Strip:
         self.before = _gdi.SelectObject(self.dc, self.picture)
         self.first = True
 
-    def draw(self, dots: bytes) -> None:
+    def draw(self, dots: bytes, strong: int = 255) -> None:
         ctypes.memmove(self.dots, dots, min(len(dots), self.size.cx * self.size.cy * 4))
-        blend, start = _Blend(0, 0, 255, 1), wintypes.POINT(0, 0)
+        blend, start = _Blend(0, 0, strong, 1), wintypes.POINT(0, 0)
         _user.UpdateLayeredWindow(self.window, None, ctypes.byref(self.at), ctypes.byref(self.size), self.dc,
                                   ctypes.byref(start), 0, ctypes.byref(blend), 2)
         if self.first:
             self.first = False
             self.raise_()
+
+    def fade(self) -> None:
+        """Nothing to see until it is drawn again."""
+        blend = _Blend(0, 0, 0, 1)
+        _user.UpdateLayeredWindow(self.window, None, None, None, None, None, 0, ctypes.byref(blend), 2)
 
     def raise_(self) -> None:
         _user.SetWindowPos(self.window, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0053)  # on top, shown, not active
@@ -128,12 +197,33 @@ class _Strip:
             _gdi.DeleteObject(self.picture)
 
 
+def _size(dpi: int) -> tuple[int, float]:
+    scale = max(1.0, (dpi or 96) / 96)
+    return round(BAND * scale), scale
+
+
 class ScreenBorder:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._app = self._until = 0
         self._owner: object = None
+        self._away = 0  # how many pictures of the screen are being taken
+        self._dark = threading.Event()
+
+    @contextmanager
+    def unseen(self):
+        """For Juno's own pictures of the screen: the glow goes out for a moment."""
+        with self._lock:
+            shown = self._thread is not None
+            self._away += 1
+        try:
+            if shown and self._dark.wait(.3):
+                time.sleep(.04)  # until the screen has been drawn without it
+            yield
+        finally:
+            with self._lock:
+                self._away -= 1
 
     def show(self, app: int, owner: object = None) -> None:
         """Around the screen with this window, until hide()."""
@@ -161,7 +251,7 @@ class ScreenBorder:
 
     def _show(self) -> None:
         strips: list[_Strip] = []
-        place, shape, rings = None, None, (b"", b"")
+        place, shape, glow = None, None, None
         began, looked, message = time.monotonic(), 0.0, (ctypes.c_byte * 64)()
         moves = wintypes.BOOL(True)
         _user.SystemParametersInfoW(0x1042, 0, ctypes.byref(moves), 0)  # animations are on in Windows
@@ -181,37 +271,43 @@ class ScreenBorder:
                         for strip in strips:
                             strip.close()
                         strips, place = [], new
-                        x, y, w, h, thick = place
-                        if shape != (w, h, thick):
-                            one = ring(2 * (w + h))
-                            wide = b"".join(one[i:i + 4] * thick for i in range(0, len(one), 4))
-                            shape, rings = (w, h, thick), (one * 2, wide * 2)
-                        for box in ((x, y, w, thick), (x + w - thick, y, thick, h), (x, y + h - thick, w, thick), (x, y, thick, h)):
+                        x, y, w, h, band, scale = place
+                        if shape != place[2:]:
+                            shape, glow = place[2:], Glow(*place[2:])
+                        for box in ((x, y, w, band), (x + w - band, y + band, band, h - 2 * band),
+                                    (x, y + h - band, w, band), (x, y + band, band, h - 2 * band)):
                             strips.append(_Strip(*box))
                     elif strips:
                         for strip in strips:
                             strip.raise_()  # another window may have gone on top
-                if strips and (moves or strips[0].first):
-                    x, y, w, h, thick = place
-                    at = int((now - began) / _LAP * 2 * (w + h))
-                    for strip, dots in zip(strips, sides(*rings, w, h, thick, at)):
-                        strip.draw(dots)
+                away = self._away > 0
+                if away and strips and not self._dark.is_set():
+                    for strip in strips:
+                        strip.fade()
+                    self._dark.set()
+                elif not away and strips and (moves or strips[0].first or self._dark.is_set()):
+                    self._dark.clear()
+                    past = now - began
+                    strong = round(255 * (.86 + .14 * math.cos(past / _BREATH * math.tau)))
+                    for strip, side in zip(strips, glow.sides(int(past / _LAP * glow.total))):
+                        strip.draw(side.tobytes(), strong)
                 while _user.PeekMessageW(message, None, 0, 0, 1):
                     _user.DispatchMessageW(message)
                 time.sleep(max(.005, _FRAME - (time.monotonic() - now)))
         finally:
+            self._dark.set()
             for strip in strips:
                 strip.close()
 
     @staticmethod
-    def _screen(app: int) -> tuple[int, int, int, int, int] | None:
+    def _screen(app: int) -> tuple[int, int, int, int, int, float] | None:
         if not _user.IsWindow(app) or _user.IsIconic(app):
             return None
         info = _Info(ctypes.sizeof(_Info))
         if not _user.GetMonitorInfoW(_user.MonitorFromWindow(app, 2), ctypes.byref(info)):
             return None
         r = info.all
-        return r.left, r.top, r.right - r.left, r.bottom - r.top, max(THICK, round(THICK * (_user.GetDpiForWindow(app) or 96) / 96))
+        return r.left, r.top, r.right - r.left, r.bottom - r.top, *_size(_user.GetDpiForWindow(app))
 
 
 BORDER = ScreenBorder()

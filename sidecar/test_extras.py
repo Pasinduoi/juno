@@ -149,21 +149,28 @@ class LampTest(unittest.TestCase):
 
 
 class BorderTest(unittest.TestCase):
-    def test_the_light_goes_around_without_a_gap(self):
-        w, h, thick = 40, 30, 3
-        dots = [bytes((i, 0, 0, 255)) for i in range(2 * (w + h))]
-        one, wide = b"".join(dots), b"".join(d * thick for d in dots)
-        for at in (0, 7, 139, 140, 1000):
-            top, right, bottom, left = screen_border.sides(one * 2, wide * 2, w, h, thick, at)
-            self.assertEqual([len(s) for s in (top, right, bottom, left)], [w * thick * 4, h * thick * 4] * 2)
-            side = lambda s, step: [s[i] for i in range(0, len(s), step)]  # noqa: E731
-            around = (side(top[:w * 4], 4) + side(right, 4 * thick) + side(bottom[:w * 4], 4)[::-1] + side(left, 4 * thick)[::-1])
-            self.assertEqual(around, [(i - at) % 140 for i in range(140)])
+    def setUp(self):
+        self.glow = screen_border.Glow(400, 300, 72, 1.0)
+
+    def test_the_sides_fit_together(self):
+        for at in (0, 7, 1399, 1400, 5000):
+            self.assertEqual([s.size for s in self.glow.sides(at)], [(400, 72), (72, 156), (400, 72), (72, 156)])
+        self.assertEqual([s.tobytes() for s in self.glow.sides(3)], [s.tobytes() for s in self.glow.sides(3 + 1400)])
+        self.assertNotEqual(self.glow.sides(0)[0].tobytes(), self.glow.sides(300)[0].tobytes())
+
+    def test_it_fades_inwards_on_every_side(self):
+        solid = lambda picture: picture.getchannel("A").resize((1, 1), 4).getpixel((0, 0))  # noqa: E731 - the average
+        top, right, bottom, left = self.glow.sides(100)
+        for edge, inside in (((top, (99, 0, 300, 4)), (99, 60, 300, 72)), ((bottom, (99, 68, 300, 72)), (99, 0, 300, 12)),
+                             ((right, (68, 0, 72, 156)), (0, 0, 12, 156)), ((left, (0, 0, 4, 156)), (60, 0, 72, 156))):
+            picture, box = edge
+            self.assertGreater(solid(picture.crop(box)), 15)
+            self.assertLess(solid(picture.crop(inside)), 4)
 
     def test_the_colours_are_valid(self):
-        dots = screen_border.ring(6000)
-        for i in range(0, len(dots), 4):
-            self.assertLessEqual(max(dots[i:i + 3]), dots[i + 3])
+        for picture in self.glow.sides(50):
+            b, g, r, a = (c.tobytes() for c in picture.split())
+            self.assertTrue(all(max(dot) <= alpha for *dot, alpha in zip(b, g, r, a)))
 
     def test_only_while_it_uses_an_app(self):
         run = types.SimpleNamespace(_stopping=None, ctx=types.SimpleNamespace(desktop=types.SimpleNamespace(hwnd=5)))

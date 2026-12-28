@@ -60,7 +60,7 @@ The agent reads web pages and PDFs on the web in parts of 10,000 characters, or 
 
 ## Running in the background
 
-While the agent uses an app, a thin line of moving light runs around that screen (`sidecar/screen_border.py`). It goes when the task ends or waits for you. Clicks go through it.
+While the agent uses an app, a soft glow with a faint grid of dots moves around the edge of that screen (`sidecar/screen_border.py`). The glow goes when the task ends or waits for you, clicks go through it, and it isn't in the pictures that Juno takes of the screen.
 
 Closing the window keeps Juno in the tray, next to the clock, so schedules, reminders and the wake word go on. Right-click the icon and choose **Quit Juno** to end it and free the graphics card. Settings, Background, turns this off, and turns on starting with Windows. `Juno.exe --quit` ends it from a script, for example before an update.
 
