@@ -2,6 +2,8 @@ export interface Message {
   id: string;
   role: "user" | "assistant";
   content: string;
+  /** The part of an earlier answer that this message is about. */
+  quote?: string;
   /** Attached pictures as data URLs (this session only — stripped from localStorage). */
   images?: string[];
   /** Attached files. The engine keeps their text, on this PC. */

@@ -5,6 +5,7 @@ import { ChatMessage } from "./components/ChatMessage";
 import { AgentView } from "./components/agent/AgentView";
 import { VoiceView } from "./components/VoiceView";
 import { LatestButton } from "./components/LatestButton";
+import { QuoteButton } from "./components/Quote";
 import { useStickToBottom } from "./hooks/useStickToBottom";
 import { ChatGlyph, GearGlyph, MicGlyph, OrbitGlyph, PanelGlyph } from "./components/Glyphs";
 import { MemoryNote } from "./components/MemoryNote";
@@ -104,6 +105,8 @@ export default function App() {
   });
   const [hereticActive, setHereticActive] = useState(false);
   const [staged, setStaged] = useState<Staged[]>([]);
+  // Belongs to the chat it was taken from, so it doesn't show in another one.
+  const [quote, setQuote] = useState({ chat: "", text: "" });
   const [notice, setNotice] = useState("");
   const [deleted, setDeleted] = useState<Chat[]>([]);
   const [searchNow, setSearchNow] = useState(0);
@@ -464,6 +467,12 @@ export default function App() {
 
   const writingIn = useRef<string | null>(null);
 
+  const quoted = activeChatId && quote.chat === activeChatId ? quote.text : "";
+  const takeQuote = (text: string) => {
+    setQuote({ chat: activeChatId ?? "", text });
+    document.getElementById("message-box")?.focus();
+  };
+
   const handleSend = () => {
     const text = input.trim();
     if ((!text && !staged.length) || staged.some(staging) || streaming || health?.status !== "ready") return;
@@ -475,10 +484,12 @@ export default function App() {
       content: text,
       ...(pictures.length && { images: pictures }),
       ...(files.length && { files }),
+      ...(quoted && { quote: quoted }),
       createdAt: Date.now(),
     };
     setInput("");
     changeStaged([]);
+    setQuote({ chat: "", text: "" });
     setNotice("");
     void ask(activeChat, activeChat?.messages ?? [], userMsg);
   };
@@ -795,6 +806,7 @@ export default function App() {
                   ))}
                 </div>
               </main>
+              <QuoteButton onQuote={takeQuote} />
               <LatestButton shown={scrolledUp && messages.length > 0} onClick={jumpToLatest} />
               </div>
               <ChatInput
@@ -809,6 +821,8 @@ export default function App() {
                 staged={staged}
                 onAttach={attachFiles}
                 onDetach={detach}
+                quote={quoted}
+                onUnquote={() => setQuote({ chat: "", text: "" })}
                 notice={notice}
                 multimodal={health?.multimodal ?? false}
                 internetEnabled={internetEnabled}

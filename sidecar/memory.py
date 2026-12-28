@@ -133,8 +133,40 @@ _DATE_WORDS = ("january february march april may june july august september octo
 def own_sentence(text: str, said: Iterable[str]) -> str:
     """What the user said that comes closest to this, when Juno's own wording strayed too far. Empty if nothing is close."""
     new = _telling(text)
-    close, best = max(((len(new & _telling(t)), t) for t in said), key=lambda f: f[0], default=(0, ""))
+    parts = [p.strip() for t in said for p in ([t] if len(t) <= 300 else re.split(r"(?<=[.!?])\s+|\n+", t))]
+    close, best = max(((len(new & _telling(t)), t) for t in parts), key=lambda f: f[0], default=(0, ""))
     return best if close and close >= .3 * len(new) and len(best) <= 300 else ""
+
+
+_ASKING = re.compile(r"\W*((hey|ok|okay|juno|please|can|could|would|you|also|and|just|now)\W+)*(remember|don'?t (ever )?forget|never forget|keep in mind|bear in mind|make a note|take a note|note(?: down)?"
+                     r"|(?:add|save|put|commit|write|store) (?:this |that |it )?(?:down|(?:to|in|into) (?:your |the )?(?:memory|notes)))\b\W*((?:that|this|for me)\b\W*)?", re.IGNORECASE)
+_POINTS = re.compile(r"\b(this|that|it|these|those|what|which|here|above|below|page|file|article|email|message|steps)\b|\?", re.IGNORECASE)
+
+
+def told_directly(sentence: str) -> str:
+    """The fact in "remember that I'm veggie", to keep as it was said when Juno's version has other
+    words. Empty when it points at something else, such as "remember what this page says"."""
+    asked = _ASKING.match(sentence)
+    fact = sentence[asked.end():].strip() if asked else ""
+    return fact if len(words_in(fact)) >= 2 and _telling(fact) and len(fact) <= 300 and not _POINTS.search(fact) else ""
+
+
+_ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+_TENS = "twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+
+def _numbers(text: str) -> set[str]:
+    """Every number in it, also "seven" and "twenty eight", and 7 for 7:00."""
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", text)
+    found = set(re.findall(r"\d+", re.sub(r"\b(\d{1,2}):00\b", r"\1", text)))
+    words = words_in(text)
+    for word, after in zip(words, [*words[1:], ""]):
+        if word in _ONES:
+            found.add(str(_ONES.index(word)))
+        elif word in _TENS:
+            ten = 20 + 10 * _TENS.index(word)
+            found |= {str(ten), str(ten + _ONES.index(after))} if after in _ONES[1:10] else {str(ten)}
+    return found
 
 
 def check_said(text: str, said: Iterable[str]) -> None:
@@ -146,7 +178,9 @@ def check_said(text: str, said: Iterable[str]) -> None:
     known |= {_root(w) for w in words_in(text) if len(w) > 4 and w in joined}
     # Juno may turn "last week" into a date.
     new -= {_root(w) for w in _DATE_WORDS}
-    numbers = set(re.findall(r"\d+", text)) - {str(date.today().year)} - set(re.findall(r"\d+", said))
+    numbers = _numbers(text) - {str(date.today().year)} - _numbers(said)
+    counted = {n.lstrip("0") for n in _numbers(said)}
+    new = {w for w in new if not (w.isdigit() and (w.lstrip("0") in counted or not w.strip("0")))}
     links = [u for u in re.findall(r"(?:https?://|www\.)\S+|\S+@\S+", text) if u.lower().rstrip(".,)") not in said.lower()]
     if links or numbers or not new & known or len(new & known) < .6 * len(new):
         raise Refused("Not saved: only what the user said themselves can be remembered. Ask them to say it, and use their words.")

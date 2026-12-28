@@ -79,7 +79,7 @@ export async function streamChat(
     const text = stampMessage(m.content, m.createdAt);
     const files = filesOf(m).map((f) => f.id);
     const pictures = picturesOf(m).map((url) => ({ type: "image_url", image_url: { url } }));
-    return { role: m.role, files, content: pictures.length ? [...pictures, { type: "text", text }] : text };
+    return { role: m.role, files, ...(m.quote && { quote: m.quote }), content: pictures.length ? [...pictures, { type: "text", text }] : text };
   });
   const body: Record<string, unknown> = { messages: apiMessages };
   if (options.system) body.system = options.system;

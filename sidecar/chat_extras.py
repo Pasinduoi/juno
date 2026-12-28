@@ -201,6 +201,10 @@ def prepare(messages: list[dict], system: str | None, memory, see: bool = False)
     """Adds files and memories. Returns the instructions, and the user's own newest words:
     only those may choose what is remembered, searched or opened, never a file's text."""
     questions = [_question(m) for m in messages]
+    for message in messages:  # after that: these are Juno's words, perhaps from a page
+        quote = message.pop("quote", None)
+        if quote and message["role"] == "user":
+            _put_before(message, f"[I mean this part of your earlier answer: “{quote}”]\n\n")
     add_files(messages, questions[-1], see)
     try:
         system = add_memory(messages, questions, system, memory)

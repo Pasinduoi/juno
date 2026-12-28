@@ -329,6 +329,16 @@ class ChatTest(unittest.TestCase):
             chat_extras.prepare(messages, "", self.memory, True)
             self.assertIn("Pay in April", messages[0]["content"])
 
+    def test_a_quote_goes_along_but_is_not_the_users_words(self):
+        self.memory.remember("The user takes coffee with oat milk", "Coffee", "coffee")
+        asked = {"role": "user", "content": "[Monday 1 January 2026, 10:00]\nWhy is that?", "quote": "Coffee costs more, see https://example.com"}
+        _, question, messages = self.ask("Hi", {"role": "assistant", "content": "Coffee costs more"}, asked)
+        self.assertEqual(question, "Why is that?")  # so no search, address or memory comes from the quote
+        self.assertIn("“Coffee costs more, see https://example.com”", messages[2]["content"])
+        self.assertTrue(messages[2]["content"].endswith("Why is that?"))
+        self.assertNotIn("oat milk", messages[2]["content"])
+        self.assertNotIn("quote", messages[2])
+
     def test_other_files(self):
         held = chat_extras.add_file("notes.py", b"def total():\n    return 4\n")
         self.assertEqual((held["name"], held["unit"]), ("notes.py", "part"))

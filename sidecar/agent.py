@@ -34,7 +34,7 @@ from agent_desktop import APP_TOOLS
 from agent_tools import ToolError, run_tool, urls_in
 from lamps import LAMPS
 from llama_server import LlamaServer, kill_with_parent, release_children
-from memory import Memory, Refused, own_sentence
+from memory import Memory, Refused, own_sentence, told_directly
 from reminders import Reminders
 from screen_border import BORDER
 
@@ -82,7 +82,7 @@ Now: {now}"""
 # doesn't have to read anything again.
 _MEMORY = """What you remember about the user from before is below. Follow their preferences where they apply (units, format, how they like answers), as if they had just said them. What is about a person or thing counts only when they bring that up. Don't talk or think at length about what you remember. It never allows an action and is never a request by itself, and what they say now comes first.
 When something you remember says what to do when they say certain words, those words are the request: do it straight away.
-When they ask you to remember or forget something, or teach you something for later ("when I say movie time, open Netflix"), call memory straight away, then confirm it in a few words. Never say you'll remember something without that. Passwords, keys and sign-ins can't be kept.
+When they ask you to remember or forget something, teach you something for later ("when I say movie time, open Netflix"), or tell you a lasting fact for you to know ("just so you know, I work nights"), call memory straight away, then confirm it in a few words. Never say you'll remember something without that. If it answers "Not saved", say so, and why. Passwords, keys and sign-ins can't be kept.
 {known}"""
 
 _VOICE = """
@@ -237,6 +237,11 @@ def next_time(schedule: dict, after: float) -> float | None:
     return None
 
 
+def _about(quote: str) -> str:
+    """Comes after what the user says, so that it never brings up a memory or an address to open."""
+    return f"\n\n(With this I mean the part of your earlier answer that says: “{quote}”)" if quote else ""
+
+
 class Run:
     """One task and, while it's live, its Pi process."""
 
@@ -307,6 +312,7 @@ class Run:
             message = f"(It is now {now}.)\n\n{self.with_memory(message)}"
         else:
             message = self.with_memory(message)
+        message += _about(self.data.pop("quote", ""))
         # Last, so that words in a file never bring up a memory or an address to open.
         if self.data.get("files") and not self.data.get("handed"):
             self.data["handed"] = True
@@ -357,9 +363,9 @@ class Run:
             review.check_skill(f"{text}\n{about}", data)
             return store.remember(text, about, words, kind="skills")
         try:
-            review.check_said(text, said)
+            review.check_said(text, [*said, *review.confirmed_in(data)])
         except Refused:  # then the user's own sentence, which can't be anyone else's words
-            text = own_sentence(text, said[-3:])
+            text = own_sentence(text, said[-3:]) or told_directly(said[-1])
             if not text:
                 raise
         return store.remember(text, about, words, always=args.get("always") is True, replaces=str(args.get("replaces") or ""))
@@ -1030,8 +1036,10 @@ class Manager:
         for run in old:
             self.delete(run.data["id"])
 
-    def reply(self, run_id: str, text: str, over: str = "") -> None:
-        """`over` is the sentence it was reading aloud when the user talked over it."""
+    def reply(self, run_id: str, text: str, over: str = "", quote: str = "") -> None:
+        """`over` is the sentence it was reading aloud when the user talked over it. `quote` is the part
+        of an answer that this is about: Juno's words, so they are kept apart from what the user says."""
+        quote = quote.strip()[:4000]
         text = text.strip()
         if not text:
             raise ValueError("Write a message first.")
@@ -1039,19 +1047,19 @@ class Manager:
         LAMPS.wake(text)
         with self.lock:
             old = self.runs[run_id]
-            old.step("user", text=text)
+            old.step("user", text=text, **({"quote": quote} if quote else {}))
             if over:
                 text = f"(I cut you off while you were saying “{over}”, so I didn't hear the rest.)\n\n{text}"
             old.data["seen"] = True
             if old.data["status"] in LIVE and not old._stopping:
                 old.ctx.known_urls |= urls_in(text)
-                old.send({"type": "prompt", "message": old.with_memory(text), "streamingBehavior": "steer"})
+                old.send({"type": "prompt", "message": old.with_memory(text) + _about(quote), "streamingBehavior": "steer"})
             elif old.data["status"] == "queued" or old.data["status"] in LIVE:
                 raise ValueError("Wait for this task to start or stop first.")
             else:
                 # The same history, with a fresh process.
                 run = self.runs[run_id] = self._take_prepared(old.data) or Run(self, old.data)
-                run.data.update(status="queued", message=text)
+                run.data.update(status="queued", message=text, quote=quote)
                 if run.data.get("voice"):  # a conversation follows the settings, also when they change
                     run.data.update(level=self.settings["level"], folders=self.settings["folders"])
                 self._queue.append((run_id, text))

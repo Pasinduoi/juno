@@ -111,6 +111,7 @@ class ChatMessage(BaseModel):
     role: str
     content: str | list  # list for multimodal content (image_url + text parts)
     files: list[str] = []  # attached files, by their number
+    quote: str | None = Field(None, max_length=4000)  # part of an earlier answer that this is about
 
 
 class ChatRequest(BaseModel):

@@ -5,6 +5,7 @@ import { filesOf, picturesOf, sizeOf } from "../lib/attach";
 import { CopyButton } from "./CopyButton";
 import { AgainGlyph, FileGlyph, PencilGlyph, Star } from "./Glyphs";
 import { Markdown } from "./Markdown";
+import { Quoted } from "./Quote";
 
 export type GenerationStatus = "generating" | "complete";
 
@@ -35,6 +36,7 @@ export const ChatMessage = memo(function ChatMessage({ message, generationStatus
     const pictures = picturesOf(message), files = filesOf(message);
     const extras: ReactNode = (
       <>
+        {message.quote && <Quoted text={message.quote} />}
         {pictures.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-2">
             {pictures.map((src, i) => <img key={i} src={src} alt={`Attached picture ${i + 1}`} className={`${pictures.length > 1 ? "h-32" : "max-h-64"} max-w-full object-contain`} />)}
@@ -78,7 +80,7 @@ export const ChatMessage = memo(function ChatMessage({ message, generationStatus
           : <Star size={13} className={generationStatus === "complete" ? "stamp text-red" : "text-ink-3"} />}
       </span>
       {(message.thoughts || message.thoughtFor) && <Thoughts message={message} live={writing && !message.content} />}
-      {message.content ? <Markdown text={message.content} /> : !message.thoughts && <p className="text-[15px] leading-[1.65] text-ink-3">{writing ? "Thinking" : "No reply"}</p>}
+      {message.content ? <div data-quotable><Markdown text={message.content} /></div> : !message.thoughts && <p className="text-[15px] leading-[1.65] text-ink-3">{writing ? "Thinking" : "No reply"}</p>}
       <div className="-ml-1.5 mt-1 flex h-6 items-center gap-1">
         {!writing && (
           <>

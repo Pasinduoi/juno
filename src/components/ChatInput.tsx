@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useRef } from "react";
 import type { VoiceControls } from "../lib/voice";
 import { Mascot, type MascotState } from "./Mascot";
 import { sizeOf, staging, type Staged } from "../lib/attach";
+import { QuoteStrip } from "./Quote";
 import { ClipGlyph, CloseGlyph, FileGlyph, GlobeGlyph, MicGlyph, ThinkGlyph } from "./Glyphs";
 
 interface ChatInputProps {
@@ -16,6 +17,9 @@ interface ChatInputProps {
   staged: Staged[];
   onAttach: (files: File[]) => void;
   onDetach: (key: string) => void;
+  /** Part of an answer that the next message is about. */
+  quote?: string;
+  onUnquote: () => void;
   /** Something that went wrong, for the user. */
   notice?: string;
   /** Whether the active model supports vision input. */
@@ -44,6 +48,8 @@ export const ChatInput: React.FC<ChatInputProps> = ({
   staged,
   onAttach,
   onDetach,
+  quote = "",
+  onUnquote,
   notice = "",
   multimodal = false,
   internetEnabled = false,
@@ -137,6 +143,7 @@ export const ChatInput: React.FC<ChatInputProps> = ({
           </p>
         )}
         {notice && <p role="alert" className="rise mb-2 text-[13px] text-red-deep">{notice}</p>}
+        {quote && <QuoteStrip text={quote} onRemove={onUnquote} />}
         {staged.length > 0 && (
           <ul aria-label="Attached" className="mb-2 flex max-h-44 flex-wrap items-end gap-2 overflow-y-auto pr-2 pt-2">
             {staged.map((s) => s.picture ? (

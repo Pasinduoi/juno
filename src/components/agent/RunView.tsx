@@ -1,10 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { useStickToBottom } from "../../hooks/useStickToBottom";
 import { formatWhen, isLive, LEVELS, type Run, type Step } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { Markdown } from "../Markdown";
 import { TrashGlyph } from "../Glyphs";
 import { LatestButton } from "../LatestButton";
+import { QuoteButton, Quoted, QuoteStrip } from "../Quote";
 import { ApprovalCard } from "./ApprovalCard";
 import { ChangedFiles } from "./ChangedFiles";
 import { StatusMark, statusName } from "./StatusMark";
@@ -54,6 +55,9 @@ interface Props { run: Run; onChanged: () => void; onDeleted: () => void }
 
 export function RunView({ run, onChanged, onDeleted }: Props) {
   const [reply, setReply] = useState("");
+  const [quote, setQuote] = useState({ run: "", text: "" });
+  const quoted = quote.run === run.id ? quote.text : "";
+  const replyBox = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const live = isLive(run.status);
   const { box, content, away, jump } = useStickToBottom<HTMLDivElement>(run.id);
@@ -66,7 +70,7 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
     e.preventDefault();
     if (!reply.trim()) return;
     jump();
-    void act(api(`/agent/runs/${run.id}/reply`, "POST", { text: reply }), () => { setReply(""); onChanged(); });
+    void act(api(`/agent/runs/${run.id}/reply`, "POST", { text: reply, quote: quoted }), () => { setReply(""); setQuote({ run: "", text: "" }); onChanged(); });
   };
 
   return (
@@ -97,9 +101,9 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
             {run.steps.length > 0 && <span aria-hidden className="absolute bottom-2 left-[9px] top-2 w-px bg-rule" />}
             {run.steps.map((step) =>
               step.kind === "tool" ? <ToolStep key={step.id} step={step} />
-              : step.kind === "user" ? <li key={step.id} className="rise relative ml-8 self-start bg-slab px-4 py-2 text-[14px] text-on-slab select-text">{step.text}</li>
+              : step.kind === "user" ? <li key={step.id} className="rise relative ml-8 self-start bg-slab px-4 py-2 text-[14px] text-on-slab select-text">{step.quote && <Quoted text={step.quote} />}{step.text}</li>
               : step.kind === "note" ? <li key={step.id} className="note relative pl-8">{step.text}</li>
-              : <li key={step.id} className="relative bg-paper py-1 pl-8"><Markdown text={step.text ?? ""} /></li>
+              : <li key={step.id} className="relative bg-paper py-1 pl-8"><div data-quotable><Markdown text={step.text ?? ""} /></div></li>
             )}
             {run.status === "running" && <li className="relative flex items-center gap-3 bg-paper text-[13px] text-ink-3"><span className="orbiter ml-[1px]"><i /></span>Working</li>}
             {run.status === "queued" && <li className="note pl-8">Waiting for its turn.</li>}
@@ -112,13 +116,15 @@ export function RunView({ run, onChanged, onDeleted }: Props) {
           {!live && run.changed.length > 0 && <ChangedFiles run={run} act={act} />}
         </div>
       </div>
+      {run.status !== "queued" && <QuoteButton onQuote={(text) => { setQuote({ run: run.id, text }); replyBox.current?.focus(); }} />}
       <LatestButton shown={away} onClick={jump} />
       </div>
 
       <form onSubmit={send} className="border-t border-rule px-6 py-4">
         {error && <p role="alert" className="mx-auto mb-2 max-w-3xl text-[13px] text-red-deep">{error}</p>}
+        {quoted && <div className="mx-auto max-w-3xl"><QuoteStrip text={quoted} onRemove={() => setQuote({ run: "", text: "" })} /></div>}
         <div className="mx-auto flex max-w-3xl gap-2">
-          <input value={reply} onChange={(e) => setReply(e.target.value)} disabled={run.status === "queued"} aria-label="Message to the agent"
+          <input ref={replyBox} value={reply} onChange={(e) => setReply(e.target.value)} disabled={run.status === "queued"} aria-label="Message to the agent"
             placeholder={live ? "Add something while it works" : "Ask a follow-up or say what to do next"} className="field h-11 min-w-0 flex-1 px-4 text-[15px]" />
           <button type="submit" disabled={!reply.trim()} className="btn min-h-11">Send</button>
         </div>

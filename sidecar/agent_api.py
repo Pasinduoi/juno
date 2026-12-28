@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import agent_files
 from agent import manager
@@ -22,6 +22,7 @@ class NewRun(BaseModel):
 
 class Reply(BaseModel):
     text: str
+    quote: str = Field("", max_length=4000)  # part of an answer that it is about
 
 
 class Undo(BaseModel):
@@ -73,7 +74,7 @@ def add(body: NewRun) -> dict:
 
 @router.post("/runs/{run_id}/reply")
 def reply(run_id: str, body: Reply) -> dict:
-    _try(manager.reply, run_id, body.text)
+    _try(manager.reply, run_id, body.text, quote=body.quote)
     return {"ok": True}
 
 

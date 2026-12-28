@@ -11,6 +11,8 @@ export interface Step {
   kind: "text" | "tool" | "user" | "note";
   at: number;
   text?: string;
+  /** What a reply of the user is about. */
+  quote?: string;
   tool?: string;
   target?: string;
   output?: string;

@@ -15,14 +15,18 @@ from collections.abc import Callable
 from memory import FILE_LIMIT, Memory, Refused, _run_of, check_said, words_in
 
 # What the user says when something should be kept, or dropped, straight away.
-ASKS = re.compile(r"\b(remember|don'?t forget|do not forget|memori[sz]e|keep in mind|bear in mind|make a note|note that|for (the )?future|from now on|in future"
-                  r"|learn (this|that|how)|(save|keep|store) (this|that|it|the steps|how)|(to|in) (your|the) memory)\b", re.IGNORECASE)
+# Many ways to ask, because a real request that isn't recognised is refused.
+ASKS = re.compile(r"\b(remember|(don'?t|do not|never)( ever)? forget|memori[sz]e|remind yourself|(keep|bear) in mind|for (the )?future|from now on|in future"
+                  r"|learn (this|that|how)|(sav(e|ing)|keep|store|log) (this|that|it|my|our|the steps|the fact|how)"
+                  r"|(to|in|into|as|a|your|the) memor(y|ies)|(take|make|add|leave|keep) (a |another )?(quick )?note|(to|in|into) (your|the|my) notes|note (that|this|it|down)"
+                  r"|(write|jot|note|get|put) (this|that|it|these) down|(write|jot) down|(just )?so (that )?you know|for (your )?(reference|info|information)|fyi"
+                  r"|you should know|(i )?want you to know)\b", re.IGNORECASE)
 # "When I say it's movie time, open Netflix": taught for later, without the word remember.
 _TAUGHT = re.compile(r"\b(when(ever)?|if|(every|each|any) ?time|once|as soon as) i('?m)? (say|ask|tell|type|mention|call|want|need|get|start|come|go|open)\b|\bi (mean|meant)\b|\b(that|it|this)('?s| is) (called|short for)\b", re.IGNORECASE)
 _AGREES = re.compile(r"\W*(yes|yeah|yep|yup|sure|ok|okay|please|go on|go ahead|do it|do that|try again)\b", re.IGNORECASE)
 _OFFER = re.compile(r"\b(remember|memory|save|keep|note)\b", re.IGNORECASE)
 DROPS = re.compile(r"\b(forget|unlearn|don'?t remember|do not remember|stop remembering|(delete|remove|clear|wipe|drop)\b.{0,40}\b(memor\w+|remember\w*|skill|note))\b", re.IGNORECASE)
-_LASTING = re.compile(r"\bi('?m| am| like| love| hate| prefer| always| never| usually| live| work| use| want you| don'?t (like|want|eat|drink|use))\b|\bmy \w+( \w+){0,3} (is|are|was|goes|lives|works|likes|has)\b"
+_LASTING = re.compile(r"\bi('?m| am| like| love| hate| prefer| always| never| usually| live| work| use| want you| don'?t (like|want|eat|drink|use))\b|\bmy [\w'’]+( [\w'’]+){0,3} (is|are|was|goes|lives|works|likes|has)\b"
                       r"|\bcall me\b|\b(always|never|instead of|rather than|every time|whenever|by default|next time|the way i)\b|\bi'?d rather\b", re.IGNORECASE)
 _UNHAPPY = re.compile(r"\b(wrong|not what|didn'?t work|doesn'?t work|not working|undo|that'?s not|incorrect|you (missed|forgot|broke|didn'?t)|failed|try again|stop)\b", re.IGNORECASE)
 # Where a habit may show, for Juno to tease with.
@@ -81,6 +85,17 @@ def may_keep(data: dict) -> bool:
         return True
     texts = [s.get("text", "") for s in data.get("steps", []) if s.get("kind") == "text"]
     return bool(_AGREES.match(said[-1]) and any(_OFFER.search(t) for t in texts[-3:]))
+
+
+def confirmed_in(data: dict) -> list[str]:
+    """Juno's last answers, when the user now asks to keep that. Only if it read and used nothing in
+    this task: otherwise words from a page, a file or an app could be in them."""
+    if _tools(data) or data.get("files"):
+        return []
+    now = said_in(data)[-1]
+    if not (ASKS.search(now) or _AGREES.match(now)):
+        return []
+    return [s.get("text", "") for s in data.get("steps", []) if s.get("kind") == "text"][-3:]
 
 
 def worth_a_look(data: dict) -> bool:
