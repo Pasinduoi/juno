@@ -77,7 +77,8 @@ class Talk:
     """Phases: off, starting, listening, writing (speech to text), working, speaking."""
 
     def __init__(self, order: Callable[..., None], manager, tell: Callable[[dict], None],
-                 flow: Callable[[], bool] = lambda: False, usable: Callable[[], bool] = lambda: True) -> None:
+                 flow: Callable[[], bool] = lambda: False, usable: Callable[[], bool] = lambda: True,
+                 waits: Callable[[], bool] = lambda: False) -> None:
         self._order, self._manager, self._tell_window = order, manager, tell
         self._lock = threading.RLock()
         self.phase, self.run, self.heard, self.note = "off", "", "", ""
@@ -95,13 +96,16 @@ class Talk:
         self._mute_rest = False  # ...that you talked over, so it isn't read
         self._asked = False  # the mic was opened for the answer to its question
         self._news: list[str] = []  # waits for a moment when nobody is talking
+        self._soon: list[str] = []  # reminders: also said while the agent works, only never through a sentence
+        self._began = False  # the user has begun to say something
+        self._waits = waits  # whether it listens for its name, so the window has the small Juno ready
         self._chat_voice = False  # the chat is using the voice program
         self._waking = False  # its name was heard, and the rest of the sentence is coming
         self._usable = usable
         self._ending = False  # the agent took the last words as the end of the conversation
 
     def state(self) -> dict:
-        return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note}
+        return {"event": "talk", "phase": self.phase, "run": self.run, "heard": self.heard, "note": self.note, "wake": self._waits()}
 
     def _show(self, phase: str | None = None) -> None:
         self.phase = phase or self.phase
@@ -159,7 +163,7 @@ class Talk:
     def halt(self) -> None:
         """The stop key: silence, mic off, and the task of this conversation stops too."""
         with self._lock:
-            live, self._news = self._live, []
+            live, self._news, self._soon = self._live, [], []
             if self.phase == "off":
                 self._order({"do": "hush"}, start=False)
                 self._order({"do": "say_end"}, start=False)
@@ -177,15 +181,32 @@ class Talk:
                 if self._reading:
                     self._guard_stop()
 
-    def announce(self, text: str) -> None:
-        """Says something that isn't part of a conversation, once nobody is talking."""
+    def announce(self, text: str, soon: bool = False) -> None:
+        """Says something that isn't part of a conversation, once nobody is talking. `soon` doesn't
+        wait for the end of a conversation, or for the agent to finish its work."""
         with self._lock:
-            self._news.append(text)
+            (self._soon if soon else self._news).append(text)
             self._tell_news()
+            self._interject()
+
+    def _interject(self) -> None:
+        """Says a reminder in the middle of a conversation, when neither of you is saying something."""
+        if not self._soon or self._hearing or self._waking or self._ending or self._reading or self._chat_voice:
+            return
+        if self.phase == "listening" and not self._began:  # your turn, but you haven't begun: it listens again after this
+            self._skip_idle = True
+            self._order({"do": "cancel"})
+            self._show("working")
+        if self.phase == "working":
+            text, self._soon = "\n".join(self._soon), []
+            self._guard_stop()
+            self._reading = "ending"  # what the agent says meanwhile comes after it
+            self._order({"do": "say", "text": text + "\n"})
+            self._order({"do": "say_end"})
 
     def _tell_news(self) -> None:
-        if self._news and self.phase == "off" and not self._chat_voice:
-            text, self._news = "\n".join(self._news), []
+        if (self._news or self._soon) and self.phase == "off" and not self._chat_voice:
+            text, self._news, self._soon = "\n".join([*self._soon, *self._news]), [], []
             self._order({"do": "say", "text": text + "\n"})
             self._order({"do": "say_end"})
 
@@ -205,56 +226,64 @@ class Talk:
 
     def on_voice(self, event: dict) -> bool:
         """True when the event belongs to the conversation and not to the chat's own mic."""
+        if event.get("event") in ("level", "ready", "mood"):
+            return False
         with self._lock:
-            kind = event.get("event")
-            if kind in ("level", "ready", "mood"):
-                return False
-            if kind == "waking":
-                if self.phase == "off" and not self._chat_voice:
-                    if self._usable():
-                        self._waking, self._quiet, self.note = True, 0, ""
-                        self._show("listening")
-                        self._manager.prepare(self.run)
-                    else:
-                        self._order({"do": "cancel"})
-                        self.announce("One moment, the model is still loading.")
-                return True
-            if kind == "woken":
-                if self._waking:
-                    self._waking = False
-                    self._woken(event.get("called", False), event.get("text", ""))
-                return True
-            if self.phase == "off":
-                if kind in ("listening", "transcribing", "speaking"):
-                    self._chat_voice = True
-                elif kind == "idle":
-                    self._chat_voice = False
-                    self._tell_news()
-                return kind in ("hearing", "resume", "said")
-            if kind == "listening":
-                self._show("listening")
-            elif kind == "transcribing":
-                self._show("writing")
-            elif kind == "speaking":
-                if self._reading:
-                    self._show("speaking")
-            elif kind == "hearing":
-                self._hearing = True
-                self._show("listening")
-            elif kind == "resume":
-                self._hearing = False
-                self._after_nothing()
-            elif kind == "said":
-                self._hearing = False
-                self._talked_over(event.get("text", ""), event.get("over", ""))
-            elif kind == "text":
-                self._skip_idle = True
-                self._say_to_agent(event.get("text", ""))
-            elif kind == "error":
-                self.end(event.get("message", "Voice stopped working. Try again."))
-            elif kind == "idle":
-                self._on_idle()
+            mine = self._on_voice(event)
+            self._interject()
+            return mine
+
+    def _on_voice(self, event: dict) -> bool:
+        kind = event.get("event")
+        if kind == "waking":
+            if self.phase == "off" and not self._chat_voice:
+                if self._usable():
+                    self._waking, self._quiet, self.note = True, 0, ""
+                    self._show("listening")
+                    self._manager.prepare(self.run)
+                else:
+                    self._order({"do": "cancel"})
+                    self.announce("One moment, the model is still loading.")
             return True
+        if kind == "woken":
+            if self._waking:
+                self._waking = False
+                self._woken(event.get("called", False), event.get("text", ""))
+            return True
+        if self.phase == "off":
+            if kind in ("listening", "transcribing", "speaking"):
+                self._chat_voice = True
+            elif kind == "idle":
+                self._chat_voice = False
+                self._tell_news()
+            return kind in ("hearing", "resume", "said", "began")
+        if kind == "began":
+            self._began = True
+        elif kind == "listening":
+            self._began = False
+            self._show("listening")
+        elif kind == "transcribing":
+            self._show("writing")
+        elif kind == "speaking":
+            if self._reading:
+                self._show("speaking")
+        elif kind == "hearing":
+            self._hearing = True
+            self._show("listening")
+        elif kind == "resume":
+            self._hearing = False
+            self._after_nothing()
+        elif kind == "said":
+            self._hearing = False
+            self._talked_over(event.get("text", ""), event.get("over", ""))
+        elif kind == "text":
+            self._skip_idle = True
+            self._say_to_agent(event.get("text", ""))
+        elif kind == "error":
+            self.end(event.get("message", "Voice stopped working. Try again."))
+        elif kind == "idle":
+            self._on_idle()
+        return True
 
     def _woken(self, called: bool, text: str) -> None:
         if not called:
@@ -321,6 +350,10 @@ class Talk:
                 self._listen()
         elif self._reading:
             self._reading = ""
+            if self._soon and not self._ending:  # before what is next
+                self._show("working")
+                self._interject()
+                return
             words, ended = self._next, self._next_ended
             self._next = ""
             if words:
@@ -414,50 +447,53 @@ class Talk:
 
     def on_agent(self, run: str, kind: str, text: str = "") -> None:
         with self._lock:
-            if run != self.run:
-                return
-            if kind in ("text", "text_end", "done"):
-                self._writing = kind == "text"
-            if kind == "end":  # the agent understood that you are done; what it said is read first
-                self._ending = True
-                return
-            if kind == "done":
-                self._live, self._question = False, ""
-            elif kind == "ask":
-                approval, _, question = text.partition("\n")
-                self._asked = False
-                self._question = approval if question else ""  # the rest is only answered on the screen
-                text = question or "I need your OK on the screen."
-                if self._question and self._flow() and not self._hearing:
-                    self._order({"do": "guard_off"}, start=False)
-            elif kind == "answered" and self._question:  # with the buttons
-                self._question = ""
-                if self.phase in ("starting", "listening"):
-                    self._skip_idle, self._muted = True, False
-                    self._order({"do": "cancel"})
-                    self._show("working")
-                    self._guard()
-            if self.phase not in ("working", "speaking") and not self._hearing:
-                return
-            if self._mute_rest and kind == "text":
-                return
-            if self._mute_rest:
-                self._muted = self._mute_rest = False
-            if kind == "text":
+            if run == self.run:
+                self._on_agent(kind, text)
+                self._interject()
+
+    def _on_agent(self, kind: str, text: str) -> None:
+        if kind in ("text", "text_end", "done"):
+            self._writing = kind == "text"
+        if kind == "end":  # the agent understood that you are done; what it said is read first
+            self._ending = True
+            return
+        if kind == "done":
+            self._live, self._question = False, ""
+        elif kind == "ask":
+            approval, _, question = text.partition("\n")
+            self._asked = False
+            self._question = approval if question else ""  # the rest is only answered on the screen
+            text = question or "I need your OK on the screen."
+            if self._question and self._flow() and not self._hearing:
+                self._order({"do": "guard_off"}, start=False)
+        elif kind == "answered" and self._question:  # with the buttons
+            self._question = ""
+            if self.phase in ("starting", "listening"):
+                self._skip_idle, self._muted = True, False
+                self._order({"do": "cancel"})
+                self._show("working")
+                self._guard()
+        if self.phase not in ("working", "speaking") and not self._hearing:
+            return
+        if self._mute_rest and kind == "text":
+            return
+        if self._mute_rest:
+            self._muted = self._mute_rest = False
+        if kind == "text":
+            self._say(text)
+        elif kind == "text_end":
+            self._say_end()
+        elif kind == "ask":
+            self._muted = False
+            self._say("\n" + text)
+            self._say_end()
+        elif kind == "done":
+            if text:
+                self.note = text
                 self._say(text)
-            elif kind == "text_end":
-                self._say_end()
-            elif kind == "ask":
-                self._muted = False
-                self._say("\n" + text)
-                self._say_end()
-            elif kind == "done":
-                if text:
-                    self.note = text
-                    self._say(text)
-                self._say_end()
-                if not self._reading and not self._hearing:
-                    self._next_turn()
+            self._say_end()
+            if not self._reading and not self._hearing:
+                self._next_turn()
 
     def _say(self, words: str) -> None:
         if self._muted:

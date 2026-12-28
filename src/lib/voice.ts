@@ -15,6 +15,8 @@ export interface Talk {
   run: string;
   heard: string;
   note: string;
+  /** It listens for its name, so the small Juno is kept ready. */
+  wake?: boolean;
 }
 const NO_TALK: Talk = { phase: "off", run: "", heard: "", note: "" };
 type Order = { do: "start" | "stop" | "cancel" | "say" | "say_end" | "hush"; text?: string };

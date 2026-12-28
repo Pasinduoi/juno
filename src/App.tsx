@@ -154,7 +154,7 @@ export default function App() {
   // A conversation goes on in other tabs and apps. Then a small Juno on top shows that the mic is on.
   const reminding = agent?.reminders.some((r) => r.rang) ?? false;
   const showOrb = reminding || (talking && (still || view !== "voice"));
-  useEffect(() => { if (isTauri()) void invoke("show_orb", { show: showOrb }).catch(() => {}); }, [showOrb]);
+  useEffect(() => { if (isTauri()) void invoke("show_orb", { show: showOrb, ready: talk.wake ?? false }).catch(() => {}); }, [showOrb, talk.wake]);
   const changeInput = (text: string) => {
     if (!text.trim()) spokenRef.current = false;
     setInput(text);

@@ -68,6 +68,8 @@ SHORT_WORDS = {"stop", "wait", "no", "yes", "yeah", "yep", "nope", "okay", "ok",
                "holdon", "hangon", "waitwait", "stopstop", "nono", "junostop", "okaystop", "thatsenough", "nevermind", "thanks", "thankyou"}
 # Its name, as it gets written down, at the start of what you say.
 NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo|um|uh|so|right|morning|good morning|good evening)\W+)*(?:juno|juna|juneau|junot|juno's)\b\W*", re.I)
+# What its name can turn into. Only counts right after it was heard as its name.
+LIKE_NAME = re.compile(r"\W*(?:(?:hey|hi|hello|ok|okay|oi|yo)\W+)*(?:j[uoea]\w{1,6}|gino|geno|genoa|june?o?\w{0,3})\b\W*", re.I)
 # Its name in the middle of other talk, such as a video that plays. Not when somebody only speaks about Juno.
 _MENTION = r"(?!'s| (?:is|was|has|had|and|mission|probe|spacecraft|orbit\w*|reach\w*|arriv\w*|launch\w*)\b)"
 AMID = re.compile(rf"(?:(?P<before>[\w']+[.,!?]*)\W+|^\W*)(?:juno|juna|juneau|junot)\b{_MENTION}\W*", re.I)
@@ -81,7 +83,9 @@ STOP = re.compile(rf"\b{_NAMED}\W+(?:(?:please|ok|okay|just|can you)\W+)*{_QUIET
 CALLED = re.compile(r"\W*(?:(?:hey|ok|okay|oi|stop|no)\W+)*jun(?:o|e|a|y)?\w{0,4}(?:\W+\w+)?\W*", re.I)
 SOUNDS = r"<(?:laugh|sigh|breath)>"
 LOOK = 1.7             # seconds it goes over at a time, to find its name amid other talk
-LOOK_EVERY = .75
+LOOK_EVERY = .5
+AFTER_NAME = 12.0      # seconds you have to say something after its name
+FIRST_LOOKS = (.4, .65, .9, 1.4)   # seconds into what is said. Early, because it should react at once
 CUDA_FILES = [Path.home() / ".unsloth/studio/unsloth_studio/Lib/site-packages/torch/lib"]
 
 
@@ -836,6 +840,8 @@ class Voice:
                 recent = recent[len(recent) % WINDOW:]
                 hits = np.flatnonzero(self._vad(recent).ravel() >= SPEECH)
                 if len(hits):
+                    if spoke_at is None:
+                        self._tell(take, "began")
                     spoke_at = total - (len(recent) - (int(hits[-1]) + 1) * WINDOW)
                 if spoke_at is not None and total - spoke_at > take.pause * RATE:
                     break
@@ -940,28 +946,32 @@ class Voice:
                 spoke_at = total
                 began = began or total
             quiet = total - spoke_at > .3 * RATE
-            if not began or not (quiet or total - began >= .8 * RATE if not looks
-                                 else quiet or total - began >= 1.4 * RATE if looks == 1 else quiet or total - looked >= LOOK_EVERY * RATE):
+            if not began or not (quiet or (total - began >= FIRST_LOOKS[looks] * RATE if looks < len(FIRST_LOOKS)
+                                           else total - looked >= LOOK_EVERY * RATE)):
                 continue
             looks, looked = looks + 1, total
             text = self._transcribe(np.concatenate(audio), quick=True)
-            if looks <= 2 and NAME.match(text) and not about:
+            if looks <= len(FIRST_LOOKS) and NAME.match(text) and not about:
                 return self._called(end, blocks, audio)
             if _amid(text) and not about:
-                return self._called(end, blocks, audio, amid=True)
+                return self._called(end, blocks, audio, amid=True, first=text)
             about = bool(ABOUT_IT.search(text)) # the same word is in the next look too
             if quiet:
                 audio, began, looks = audio[-8:], 0, 0
 
-    def _called(self, end, blocks, audio, amid: bool = False) -> None:
-        """Its name was said: write down the rest of the sentence too. amid: something else was
-        talking before, and may go on, so only what is about as loud as you counts."""
+    def _called(self, end, blocks, audio, amid: bool = False, first: str = "") -> None:
+        """Its name was said: show and sound that at once, and write down what comes with it or after it.
+        The mic stays open all the time, so no word gets lost. amid: something else was talking
+        before, and may go on, so only what is about as loud as you counts. first: what was heard then."""
         self._woken_drop.clear()
         self._emit("waking")
+        threading.Thread(target=self._chime, daemon=True).start()
         threading.Thread(target=self._warm_mouth, daemon=True).start()
         total = checked = spoke_at = 0
         shown, longer = 0.0, False         # longer: more than the name was said
+        alone = 0                          # when it was clear that only the name was said, so far
         loud = .5 * self._loudest(audio) if amid else 0.0
+        text = None
         for block in blocks:
             if end.is_set() or not self._free() or self._woken_drop.is_set():
                 break
@@ -976,18 +986,41 @@ class Voice:
             recent = np.concatenate(audio[-(RATE // len(block)):])
             if ((self._vad(recent[len(recent) % WINDOW:]).ravel()[-6:] >= SPEECH).any()
                     and self._loudest(audio[-3:]) >= loud):
-                spoke_at, longer = total, longer or total > .6 * RATE
-            if total - spoke_at > (PAUSE - .4 if longer else .8) * RATE or total > (12 if amid else LONGEST) * RATE:
+                spoke_at, longer = total, longer or bool(alone) or total > .8 * RATE
+            if total - alone > (AFTER_NAME if amid or not longer else LONGEST) * RATE:
                 break
-        text = "" if self._woken_drop.is_set() else self._transcribe(np.concatenate(audio))
+            if total - spoke_at <= (PAUSE - .4 if longer else .8) * RATE or (alone and not longer):
+                continue
+            text = self._after_name(audio, amid, alone, longer, total - spoke_at, first)
+            if text is None or text:       # not its name after all, or something to do
+                break
+            # Only the name: go on listening, without what was heard so far.
+            alone, longer, audio, text = total, False, audio[-(RATE // 4 // len(block)):], None
+        if self._woken_drop.is_set():
+            text = None
+        elif text is None and longer and not end.is_set():     # it went on until the time was up
+            text = self._after_name(audio, amid, alone, longer, total - spoke_at, first)
+        self._rest_until = time.monotonic() + (3 if text else .3)
+        self._emit("woken", {"called": bool(text), "text": (text or "")[:1].upper() + (text or "")[1:]})
+
+    def _after_name(self, audio, amid, alone, longer, since, first) -> str | None:
+        """What was said to it. Empty when that was only its name, None when it wasn't its name."""
+        audio = np.concatenate(audio)
+        if amid and since > RATE // 4:     # without what the others went on to say after you
+            audio = audio[:len(audio) - (since - RATE // 4)]
+        text = self._transcribe(audio, quick=not alone)
+        if amid and not alone:             # others talk through it, so the first time may have been clearer
+            before, now = _amid(first), NAME.match(text) or _amid(text)
+            if before and (not now or len(first) - before.end() > len(text) - now.end()):
+                text = first
         name = NAME.match(text) or (_amid(text) if amid else None)     # once more, now that all of it has been heard
-        rest = text[name.end():] if name else ""
-        # Only a short word was said, and it was the name the first time: "Juno" can turn into "journal".
-        name = name or (not longer and not self._woken_drop.is_set())
-        self._rest_until = time.monotonic() + 3
-        if name and not re.search(r"\w", rest):
-            self._chime()
-        self._emit("woken", {"called": bool(name), "text": rest[:1].upper() + rest[1:]})
+        if not name and not alone:
+            # It was its name the first time, and "Juno" can turn into "Journal" the second.
+            name = LIKE_NAME.match(text)
+            if not name and longer:
+                return None
+        rest = text[name.end():] if name else text if alone else ""
+        return rest if re.search(r"\w", rest) and re.sub(r"\W", "", rest.lower()) not in NOT_WORDS else ""
 
     @staticmethod
     def _loudest(audio) -> float:

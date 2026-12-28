@@ -304,6 +304,57 @@ class Conversation(unittest.TestCase):
         self.voice("speaking", "idle")
         self.assertEqual(self.orders[-1], "start")
 
+    def test_a_reminder_does_not_wait_for_the_agent(self):
+        self.ask()
+        self.talk.announce("Reminder: tea.", soon=True)  # while it thinks
+        self.assertEqual(self.orders[-2:], ["Reminder: tea.\n", "say_end"])
+        self.agent_says(("text", "Found it."), ("text_end",))
+        self.assertNotIn("Found it.", self.orders)
+        self.voice("speaking", "idle")
+        self.assertEqual(self.orders[-2:], ["Found it.\n", "say_end"])  # nothing of the answer is lost
+        self.voice("speaking")
+        self.talk.announce("Reminder: cake.", soon=True)  # not through a sentence
+        self.assertNotIn("Reminder: cake.\n", self.orders)
+        self.voice("idle")
+        self.assertEqual(self.orders[-2:], ["Reminder: cake.\n", "say_end"])
+        self.voice("speaking", "idle")
+        self.assertEqual(self.talk.phase, "working")  # and it goes on
+        self.agent_says(("done",))
+        self.assertEqual(self.orders[-1], "start")
+
+    def test_a_reminder_on_your_turn(self):
+        self.talk.tap()
+        self.voice("listening")
+        self.talk.announce("Reminder: tea.", soon=True)
+        self.assertEqual(self.orders[-4:], ["cancel", "stop only", "Reminder: tea.\n", "say_end"])
+        self.voice("idle", "speaking", "idle")
+        self.assertEqual(self.orders[-1], "start")  # then it is your turn again
+        self.voice("listening", "began")
+        self.talk.announce("Reminder: cake.", soon=True)  # you are saying something
+        self.assertEqual(self.orders[-1], "start")
+        self.voice("transcribing", {"event": "text", "text": "open notepad"}, "idle")
+        self.assertEqual(self.agent.got, ["open notepad"])
+        self.assertIn("Reminder: cake.\n", self.orders)
+
+    def test_a_reminder_when_the_conversation_ends(self):
+        self.ask()
+        self.agent_says(("text", "Bye."), ("text_end",))
+        self.voice("speaking")
+        self.agent_says(("end",), ("done",))
+        self.talk.announce("Reminder: tea.", soon=True)
+        self.voice("idle")
+        self.assertEqual((self.talk.phase, self.orders[-2:]), ("off", ["Reminder: tea.\n", "say_end"]))
+
+    def test_a_reminder_while_it_asks_for_a_yes(self):
+        self.ask()
+        self.agent_says(("ask", "a1\nShall I send it?"))
+        self.voice("speaking", "idle", "listening")
+        self.talk.announce("Reminder: tea.", soon=True)
+        self.voice("idle", "speaking", "idle")
+        self.assertEqual(self.orders[-1], "start")
+        self.hear("Yes.")
+        self.assertEqual(self.agent.got[-1], ("a1", "allow", ""))
+
     def test_what_is_said_about_a_finished_task(self):
         self.assertEqual(summary({"status": "done", "result": "**Saved** 3 files.\n\n" + "Long. " * 90})[:15], "Saved 3 files. ")
         self.assertEqual(summary({"status": "done", "result": ""}), "That's done.")

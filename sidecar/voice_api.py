@@ -197,7 +197,7 @@ class VoiceProcess:
 
 
 voice = VoiceProcess()
-talk = voice.talk = Talk(voice.order, manager, voice.show, lambda: load_settings().flow, lambda: manager.state()["usable"])
+talk = voice.talk = Talk(voice.order, manager, voice.show, lambda: load_settings().flow, lambda: manager.state()["usable"], lambda: load_settings().wake)
 hotkeys = Hotkeys()
 
 
@@ -215,7 +215,7 @@ def _on_agent(run: str, kind: str, text: str = "") -> None:
 
 def _on_reminder(item: dict, late: bool) -> None:
     if installed():
-        talk.announce(f"{'This reminder is late, because Juno was closed' if late else 'Reminder'}: {item['text']}.")
+        talk.announce(f"{'This reminder is late, because Juno was closed' if late else 'Reminder'}: {item['text']}.", soon=True)
 
 
 def _talk_key() -> None:
@@ -262,6 +262,8 @@ def put_settings(body: dict) -> dict:
     new.write_text(settings.model_dump_json(), "utf-8")
     new.replace(VOICE / "settings.json")
     voice.settings_changed()
+    if settings.wake != old.wake:
+        voice.show(talk.state())
     if (settings.talk_key, settings.stop_key) != (old.talk_key, old.stop_key):
         use_hotkeys()
     if settings.flow != old.flow:

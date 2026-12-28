@@ -105,23 +105,32 @@ fn orb_corner(window: &WebviewWindow) -> Option<(i32, i32)> {
     Some((at.x + size.width as i32, at.y))
 }
 
-fn close_orb(app: &tauri::AppHandle) {
-    let Some(window) = app.get_webview_window("orb") else { return };
-    if let (Some((right, top)), Some(file)) = (orb_corner(&window), orb_file(app)) {
+fn keep_orb_place(app: &tauri::AppHandle, window: &WebviewWindow) {
+    if let (Some((right, top)), Some(file)) = (orb_corner(window), orb_file(app)) {
         let _ = std::fs::write(file, format!("{right} {top}"));
     }
+}
+
+fn close_orb(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("orb") else { return };
+    keep_orb_place(app, &window);
     let _ = window.destroy();
 }
 
 /// A small Juno on top of other windows. It never takes the keyboard away from them.
+/// `ready` keeps it loaded but hidden, so that it is there at once when its name is called.
 #[tauri::command]
-async fn show_orb(app: tauri::AppHandle, show: bool) -> Result<(), String> {
-    if !show {
+async fn show_orb(app: tauri::AppHandle, show: bool, ready: bool) -> Result<(), String> {
+    if !show && !ready {
         close_orb(&app);
         return Ok(());
     }
-    if app.get_webview_window("orb").is_some() {
-        return Ok(());
+    if let Some(window) = app.get_webview_window("orb") {
+        if show {
+            return window.show().map_err(|e| e.to_string());
+        }
+        keep_orb_place(&app, &window);
+        return window.hide().map_err(|e| e.to_string());
     }
     let window = WebviewWindowBuilder::new(&app, "orb", WebviewUrl::default())
         .title("Juno")
@@ -143,7 +152,7 @@ async fn show_orb(app: tauri::AppHandle, show: bool) -> Result<(), String> {
     let mut numbers = saved.split_whitespace().filter_map(|n| n.parse().ok());
     let (right, top) = (numbers.next().unwrap_or(i32::MIN), numbers.next().unwrap_or(i32::MIN));
     place_orb(&window, right, top, false);
-    window.show().map_err(|e| e.to_string())
+    if show { window.show().map_err(|e| e.to_string()) } else { Ok(()) }
 }
 
 #[tauri::command]

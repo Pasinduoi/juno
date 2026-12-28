@@ -15,7 +15,7 @@ const call = (command: string, args?: Record<string, unknown>) => { if (isTauri(
 export function OrbWindow() {
   useTheme();
   const { talk, converse, open } = useVoice(() => {});
-  const { state, refresh } = useAgent(null, false, false);
+  const { state, refresh } = useAgent(null, false, talk.phase === "off");  // it is mostly hidden, waiting
   useEffect(() => open(), [open]);
 
   const due = state?.reminders.find((r) => r.rang);

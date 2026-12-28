@@ -64,7 +64,7 @@ def blocks(audio, live=False):
 
 
 def names():
-    return [n for n, *_ in seen]
+    return [n for n, *_ in seen if n != "began"]
 
 
 # ---- text for speaking ----
@@ -102,6 +102,7 @@ reset(); voice.start(blocks(np.concatenate([hiss(1), speech, pause]))); wait("id
 text = next((x for name, x, _ in seen if name == "text"), "")
 took = next((b[2] - a[2] for a in seen if a[0] == "transcribing" for b in seen if b[0] == "text"), 0)
 check("a spoken question becomes text", "umbrella" in (text or "").lower() and "london" in text.lower(), text)
+check("it tells when you begin to talk", [n for n, *_ in seen][:2] == ["listening", "began"], str([n for n, *_ in seen]))
 check("events come in order", names() == ["listening", "transcribing", "text", "idle"], str(names()))
 print(f"     {len(speech) / v.RATE:.1f}s of speech became text in {took:.1f}s")
 
@@ -151,8 +152,14 @@ def called(*parts):
     return next((x[1] for x in seen if x[0] == "woken"), None)
 got = [called(clip("Juno, what is the weather like in London?", who)) for who in ("F2", "M1", "F5")]    # the test voices say it a bit differently each time
 check("its name and a question in one go", sum(bool(g) and g["called"] and "weather" in g["text"].lower() and "jun" not in g["text"].lower() for g in got) >= 2, str(got))
-got = called(clip("Hey Juno.", "M1"))
-check("only its name", got == {"called": True, "text": ""}, str(got))
+v.AFTER_NAME, usual = 3, v.AFTER_NAME
+name = clip("Hey Juno.", "M1"); began = time.monotonic(); got = called(name)
+quick = next((t for n, _, t in seen if n == "waking"), 99) - began - 1 - len(name) / v.RATE
+check("only its name, and then nothing", got == {"called": False, "text": ""}, str(got))
+check("it reacts to its name at once", quick < .8, f"{quick:.2f}s after it was said")
+v.AFTER_NAME = usual
+got = [called(clip("Juno.", who), hiss(gap), clip("Open my emails.", who)) for who, gap in (("M1", .5), ("F2", 1.5), ("M1", 4))]
+check("its name, a pause, and then the question", sum(bool(g) and g["called"] and "mail" in g["text"].lower() for g in got) >= 2, str(got))
 got = called(clip("You know, I was thinking about the weather in June.", "M1"), hiss(1), clip("Do you know what time it is?", "F2"))
 check("other talk doesn't wake it", got is None and "waking" not in names(), str(names()))
 got = called(clip("That sounds good to me.", "M2"), hiss(1), clip("Juno, stop the music.", "M1"))

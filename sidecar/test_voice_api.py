@@ -105,7 +105,7 @@ class VoiceTest(unittest.TestCase):
     def test_a_long_task_that_ends_is_said_out_loud(self):
         said, manager, talk = [], voice_api.manager, voice_api.talk
         whole = talk.announce, voice_api.installed
-        talk.announce, voice_api.installed = said.append, lambda: True
+        talk.announce, voice_api.installed = lambda text, soon=False: said.append(text), lambda: True
         try:
             for name, seconds, status in (("long", 90, "done"), ("short", 5, "done"), ("stopped", 90, "stopped")):
                 manager.runs[name] = agent.Run(manager, {"id": name, "started": 100, "finished": 100 + seconds, "status": status, "result": "Saved it."})
