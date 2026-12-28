@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.modules["llama_cpp"] = None  # not needed here, and slow to load
 
 from agent import Repeats, next_time
-from agent_desktop import Desktop, DesktopError, Plan, boxes_of, click_sends, found_in, holds, parse_keys, runs_code, sends, spends
-from agent_policy import HOME, Context, PathError, check_folder, judge
+from agent_desktop import Desktop, DesktopError, Interrupted, Plan, address_bar, boxes_of, click_sends, found_in, holds, hollow, news, opens_code, parse_keys, reacts, runs_code, sends, spends
+from agent_policy import HOME, Context, PathError, _guessing, check_folder, judge
 from agent_tools import ToolError, find_files, list_files, move_file, trash_file
 from webpages import PageError, check_host
 
@@ -194,6 +194,111 @@ class Policy(unittest.TestCase):
                 self.assertEqual(pressed, [], label)
                 self.assertIn("Enter was not pressed", said)
 
+    def test_only_what_changed_in_a_window_is_shown(self):
+        old = [f"[{i}] button “Thing number {i} in the list”" for i in range(40)]
+        said = news(old, [*old[:39], "Saved", old[0]])
+        self.assertIn("Saved", said)
+        self.assertIn(old[0], said)  # there twice now
+        self.assertIn("Gone or changed: [39]", said)
+        self.assertNotIn("[20]", said)
+        self.assertIn("numbers still work", news(old, old))
+        self.assertIn(old[5], news(old, [*old, "Saved"], [old[5]]))  # the search box, which didn't change
+        self.assertIsNone(news(old, [f"other {line}" for line in old]))  # another page
+        self.assertIsNone(news(["a"], ["a", "b"]))  # short enough to show
+
+    def test_it_thinks_twice_before_it_reacts_for_the_user(self):
+        for label in ("Dislike this video", "like this video along with 20 other people", "Subscribe to NASA.", "Follow", "Upvote"):
+            self.assertTrue(reacts(label, "button"), label)
+        for label, kind in (("Likewise", "button"), ("Followers", "button"), ("Follow the money", "link"), ("Save", "button"), ("", "button")):
+            self.assertEqual(reacts(label, kind), "", label)
+        self.assertTrue(opens_code("chrome", parse_keys("ctrl+u")) and opens_code("msedge", parse_keys("f12")) and opens_code("chrome", parse_keys("shift+ctrl+c")))
+        self.assertEqual(opens_code("winword", parse_keys("ctrl+u")), "")  # underline
+        self.ctx.desktop.result = Plan(app="Chrome", summary="Click", hwnd=5, doubt=reacts("Dislike this video", "button"))
+        self.assertEqual([self.says("click", "full", element=1) for _ in range(2)], ["deny", "allow"])
+
+    def test_the_address_bar_is_known(self):
+        self.assertTrue(address_bar("chrome", "Address and search bar"))
+        self.assertTrue(address_bar("firefox", "Search with Google or enter address"))
+        self.assertFalse(address_bar("chrome", "Email address"))
+        self.assertFalse(address_bar("notepad", "Address and search bar"))
+
+    def test_it_waits_for_a_page_that_is_only_a_frame(self):
+        self.assertTrue(hollow(78, "x" * 207))  # YouTube, just after a click on a video
+        self.assertTrue(hollow(90, "x" * 690))  # its results, with only the suggestions there
+        self.assertFalse(hollow(158, "x" * 1147))  # half a second later
+        self.assertFalse(hollow(22, "A nice lamp."))
+
+    def test_boxes_on_web_pages_are_always_typed_in(self):
+        desk, asked = Desktop(), []
+        desk._user_busy = lambda: True
+        desk._target = lambda args: asked.append(args) or self.fail("filled in directly")
+        args = {"element": 1, "text": "LS12 4AB"}
+        for process, pages in (("chrome", [7]), ("spotify", [7]), ("firefox", []), ("discord", [])):
+            with mock.patch("agent_desktop._process", lambda hwnd: process), mock.patch("agent_desktop._page_windows", lambda hwnd: pages):
+                self.assertEqual(desk._put_quietly(args), (None, args))
+        self.assertEqual(asked, [])
+
+    def test_it_is_told_when_it_goes_round_the_same_pages(self):
+        desk = Desktop()
+        walk = [desk._seen_before(a, s) for a, s in (("shop", 1), ("lamp", 2), ("shop", 1), ("lamp", 2), ("lamp", 3))]
+        self.assertEqual([bool(w) for w in walk], [False, False, False, True, False])
+        desk.new_request()
+        self.assertEqual(desk._seen_before("lamp", 3), "")
+
+    def test_two_pages_without_it_end_the_search(self):
+        desk = Desktop()
+        for address, told in (("https://shop.test/lamp", False), ("https://shop.test/lamp#size", False), ("https://other.test/a", False),
+                              ("https://shop.test/size", True)):
+            desk._page = lambda address=address: ("Shop", address)
+            self.assertEqual("answer now" in desk._not_here(), told, address)
+        self.assertTrue(desk.searched_in_vain("Shop.test"))
+        self.assertFalse(desk.searched_in_vain("other.test"))
+        ctx = Context(folders=[self.base], desktop=desk)
+        ctx.known_urls.add("https://shop.test/lamp")
+        self.assertIn("Answer the user now", _guessing(ctx, "https://shop.test/warranty"))
+        self.assertIn("Answer the user now", _guessing(ctx, "view-source:https://shop.test/lamp"))
+        self.assertEqual(_guessing(ctx, "https://shop.test/lamp"), "")
+        self.assertEqual(_guessing(ctx, "https://other.test/warranty"), "")
+
+    def test_a_failed_step_shows_the_window(self):
+        class Now:
+            run = staticmethod(lambda work, *args: work(*args))
+        def fails(*_):
+            raise DesktopError("That number is out of date.")
+        desk = Desktop()
+        desk._act, desk._check_unlocked, desk._alive = fails, lambda: None, lambda: True
+        desk._look = lambda *_: {"text": "[7] button “Save”"}
+        for process, shown in (("notepad", True), ("keepass", False)):
+            with (mock.patch("agent_desktop._shared", Now), mock.patch("agent_desktop._process", lambda hwnd: process),
+                  mock.patch("agent_desktop._refusal", lambda name: "" if name == "notepad" else "off limits")):
+                with self.assertRaises(DesktopError) as caught:
+                    desk.act("click", {}, None)
+                self.assertEqual("[7]" in str(caught.exception), shown)
+                with self.assertRaises(DesktopError) as caught:
+                    desk.act("see_window", {}, None)
+                self.assertNotIn("[7]", str(caught.exception))
+
+    def test_typing_again_after_an_interruption(self):
+        def tries(args, typed):
+            desk, seen = Desktop(), []
+            desk._put_quietly = lambda a: (None, a)
+            desk._wait_for_user = lambda: None
+            def keys(a):
+                seen.append(a)
+                if len(seen) == 1:
+                    raise Interrupted("Another window came to the front.", typed=typed)
+                return "field", "text"
+            desk._put_keys = keys
+            try:
+                desk._put({"text": "text", **args})
+            except DesktopError:
+                pass
+            return len(seen)
+        self.assertEqual(tries({"element": 1}, False), 2)
+        self.assertEqual(tries({"element": 1, "replace": True}, True), 2)
+        self.assertEqual(tries({"element": 1}, True), 1)  # it would be in there twice
+        self.assertEqual(tries({}, False), 1)  # maybe another box by now
+
     def test_a_form_stops_at_the_first_problem(self):
         desk, typed = Desktop(), []
         def put(args):
@@ -221,7 +326,7 @@ class Policy(unittest.TestCase):
         self.assertEqual(go("https://shop.example/d"), "deny")
         self.assertEqual(go("https://shop.example/a"), "allow")
         self.assertEqual(go("https://other.example/d"), "allow")
-        for address, want in (("shop.example/e", "deny"), ("view-source:https://shop.example/a", "allow"), ("shop.example/known", "allow"),
+        for address, want in (("shop.example/e", "deny"), ("view-source:https://shop.example/a", "deny"), ("view-source:https://shop.example/a", "allow"), ("shop.example/known", "allow"),
                               ("lamp warranty", "allow"), ("https://shop.example/find?q=warranty", "allow"), ("", "allow")):
             self.ctx.desktop.result = Plan(app="Chrome", summary="Type", hwnd=5, address=address)
             self.assertEqual(self.says("type_text", "full", text=address), want, address)

@@ -38,6 +38,26 @@ export default function (pi: ExtensionAPI) {
     }
   });
 
+  // How long it may think before the next step. The full limit counts for a new request, after
+  // anything that went wrong, and for reading and working things out; a routine step needs little.
+  // It has to be this limit: the effort is written at the start of the prompt, so changing that
+  // would make the engine read the whole conversation again.
+  const ROUTINE = new Set(["open_app", "see_window", "click", "type_text", "fill_form", "press_keys", "scroll",
+    "list_files", "find_files", "move_file", "trash_file", "lights", "remind"]);
+  const SHORT = Number(process.env.JUNO_SHORT_THINKING ?? 700);
+  let routine = false;
+  let gettingReady = false;
+  pi.on("before_agent_start", async (event) => {
+    routine = false;
+    gettingReady = String((event as any).prompt ?? "").startsWith("(Juno is getting ready.");
+  });
+  pi.on("tool_result", async (event) => { routine = !event.isError && ROUTINE.has(event.toolName); });
+  pi.on("before_provider_request", (event) => {
+    const payload = event.payload as any;
+    if (gettingReady && payload?.thinking_budget_tokens) return { ...payload, thinking_budget_tokens: 20 };
+    if (routine && SHORT && payload?.thinking_budget_tokens > SHORT) return { ...payload, thinking_budget_tokens: SHORT };
+  });
+
   const tool = (name: string, description: string, parameters: any) =>
     pi.registerTool({
       name,

@@ -73,6 +73,7 @@ class Context:
     cleared: tuple | None = None  # the app action that was last let through
     reminders: object = None
     guesses: dict[str, set[str]] = field(default_factory=dict)  # addresses it made up, for each site
+    doubted: set[str] = field(default_factory=set)  # steps it was asked to think about once more
 
 
 @dataclass
@@ -186,12 +187,21 @@ def _guessing(ctx: Context, address: str) -> str:
     """The refusal, once it has made up several addresses on one site. It would go on for minutes.
     Searches, home pages and addresses from the user, a search or a page don't count."""
     url = re.sub(r"^view-source:", "", address.strip(), flags=re.I)
+    code = url != address.strip()  # the page's code, which has nothing that its text doesn't
     if not re.match(r"(https?://)?[\w-]+(\.[\w-]+)+(:\d+)?/\S*$", url, re.I):
         return ""
     url = (url if "://" in url else f"https://{url}").rstrip("/")
     known = {u.partition("://")[2] for u in ctx.known_urls}
-    if urlsplit(url).query or _homepage(url) or url.partition("://")[2] in known:
+    if not code and (urlsplit(url).query or _homepage(url) or url.partition("://")[2] in known):
         return ""
+    vain = getattr(ctx.desktop, "searched_in_vain", None)
+    if vain and vain(urlsplit(url).netloc):
+        return ("You have searched several pages of this site and it isn't there. Don't look further on it. "
+                "Answer the user now: say what you found, and that the site doesn't give the rest.")
+    if code and not ctx.guesses.get("view-source"):
+        ctx.guesses["view-source"] = {url}  # only the first time, because the user may have asked for the code
+        return ("A page's code almost never holds more than the page shows, and it is long. If the page doesn't give what you look for, "
+                "answer the user and say so. Only if the user asked for the code itself, try this again.")
     made_up = ctx.guesses.setdefault(urlsplit(url).netloc.lower(), set())
     if url not in made_up and len(made_up) >= _GUESSES:
         return ("You have tried several made-up addresses on this site, so what you are looking for isn't there. Don't look further on it. "
@@ -305,6 +315,9 @@ def _judge_app(ctx: Context, tool: str, args: dict) -> Verdict:
         verdict.decision, verdict.reason = "deny", plan.blocked
     elif plan.address and (guessing := _guessing(ctx, plan.address)):
         verdict.decision, verdict.reason = "deny", guessing
+    elif plan.doubt and plan.doubt not in ctx.doubted:
+        ctx.doubted.add(plan.doubt)
+        verdict.decision, verdict.reason = "deny", plan.doubt
     elif plan.spends:
         verdict.decision, verdict.reason = "ask", "This could cost money. Check what it is and how much."
     elif plan.sends and ctx.level != "full":

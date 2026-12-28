@@ -24,7 +24,9 @@ It was made on a PC with an RTX 3060 (12 GB) and 32 GB of memory. The model is u
 - It can use other apps: read their windows, click and type (`sidecar/agent_desktop.py`). Juno, Claude, terminals and password managers are off limits. The PC must be unlocked.
 - Tasks and schedules run while Juno is open and the PC is awake.
 - Data is in `~/.juno/agent`. Originals of changed files are kept in `originals`.
-- It thinks before each step, up to 6,000 tokens (`_write_pi_config` in `sidecar/agent.py`).
+- It thinks before each step, up to 6,000 tokens (`_write_pi_config` in `sidecar/agent.py`), and up to 700 before a routine step in an app or folder that follows one that worked (`SHORT` in `sidecar/agent_extension.ts`).
+- What keeps it quick: after a click it gets only what changed in the window; after a mistake it gets the window as it is now; it presses buttons without your mouse, so you can keep working; and it starts reading its instructions while you type the task. When several pages of a site don't have what it looks for, it stops and says so.
+- It thinks twice before it presses Like, Dislike, Subscribe or Follow for you, and does it only if you asked for that (`reacts` in `sidecar/agent_desktop.py`).
 - With Full access it can look and read in AppData, but not change it, and not where passwords, cookies and sign-ins are kept (by name, `_holds_sign_ins` in `sidecar/agent_policy.py`).
 - It stops by itself when it keeps repeating a step that gives the same result.
 - The permission rules are a filter, not a sandbox. A command that runs has your full access to the PC.

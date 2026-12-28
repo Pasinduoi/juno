@@ -49,6 +49,7 @@ MAX_ACTIVE_SECONDS = 45 * 60  # time spent waiting for the user doesn't count
 MAX_LIVE = 4
 KEEP_RUNS = 100
 LIVE = ("running", "waiting")
+SPARE_SECONDS = 300  # how long a task stays prepared while the user types
 IDLE = 120  # seconds without anything to do before it looks for things to remember
 
 SYSTEM_PROMPT = """You are Juno, an agent. You do tasks on the user's Windows PC, often while they are away.
@@ -107,6 +108,9 @@ Rules for speaking:
 # The model can only go on from where its last answer ended. This small exchange, while the user
 # is still talking, makes it read everything above ahead of time.
 _WARM_UP = "(A spoken conversation begins. The user will talk in a moment. Say only: Ready.)"
+
+# The same for a typed task, while the user is still typing it. The extension knows it by its first words.
+_WARM_UP_TYPED = "(Juno is getting ready. The user is still writing the task, and it comes in a moment. Say only: Ready.)"
 
 _SOUNDS = """
 - Your voice can make a sound where you write <laugh>, <sigh> or <breath>. Use one only where a person really would, such as <laugh> at something funny or <sigh> before a sarcastic remark, at most one in an answer, and never with serious or bad news. Most answers have none. Never mention that you can do this."""
@@ -303,6 +307,7 @@ class Run:
         if not self.process or self.process.poll() is not None:
             self._start()
         self.ctx.known_urls |= urls_in(message)
+        self.ctx.desktop.new_request()
         if self.data.pop("undid", None):
             message = f"(I undid the file changes you made in this task, so the files are as they were before. Look again before you rely on them.)\n\n{message}"
         # The prompt keeps the time the task began. A changed prompt makes the model read
@@ -371,7 +376,7 @@ class Run:
         return store.remember(text, about, words, always=args.get("always") is True, replaces=str(args.get("replaces") or ""))
 
     def prepare(self, first: bool) -> None:
-        """Starts Pi before there is anything to do, while the user is still talking."""
+        """Starts Pi before there is anything to do, while the user is still talking or typing."""
         self._prepared, self._warming = threading.Event(), first
         try:
             self._start()
@@ -386,7 +391,7 @@ class Run:
                         if not first:
                             break
                         first = False
-                        self.send({"id": "warm", "type": "prompt", "message": _WARM_UP})
+                        self.send({"id": "warm", "type": "prompt", "message": _WARM_UP if self.data.get("voice") else _WARM_UP_TYPED})
                 elif event.get("type") == "agent_settled":
                     break
         except Exception as exc:  # noqa: BLE001 - then it starts the usual way
@@ -416,6 +421,7 @@ class Run:
         folders = [check_folder(f) for f in self.data["folders"]]
         self.ctx = Context(folders=folders, level=self.data["level"])
         self.ctx.reminders = self.manager.reminders
+        self.ctx.desktop.on_wait = self._waits_for_mouse
         extra = "".join(f"\n- You may also use {f}." for f in folders[1:])
         began = self.data.setdefault("began", _clock())
         # What is saved during a conversation counts from the next one.
@@ -619,6 +625,11 @@ class Run:
             print(f"Agent request failed: {exc!r}", file=sys.stderr)
             reply = {"cancelled": True}
         self.send({"type": "extension_ui_response", "id": event.get("id"), **reply})
+
+    def _waits_for_mouse(self) -> None:
+        """So that it doesn't just seem slow."""
+        self.step("note", text="Waiting for you to let go of the mouse and keyboard.")
+        self.touch()
 
     def _mark_screen(self, tool: str) -> None:
         """Shows on which screen it is using an app, until the task ends or waits for the user."""
@@ -837,12 +848,35 @@ class Manager:
         _write_json(DATA / "memory.json", {"saving": self.saving})
         self.bump()
 
-    # ── getting ready while the user talks ────────────────────────────
+    # ── getting ready while the user talks or types ───────────────────
 
-    def _setup(self, old: bool = False) -> tuple:
-        """What a prepared task was made for. A conversation keeps the memory it began with."""
+    def _setup(self, old: bool = False, typed: tuple | None = None) -> tuple:
+        """What a prepared task was made for. A conversation keeps the memory it began with.
+        typed: the folders and level of a typed task."""
+        if typed:
+            return ("typed", id(engine.current_server()), tuple(typed[0]), typed[1], self.known(False))
         return (id(engine.current_server()), self.settings["level"], tuple(self.settings["folders"]), self.voice_sounds(),
                 "" if old else self.known(True))
+
+    def prepare_typed(self, folders: list[str] | None = None, level: str | None = None) -> None:
+        """For a new task that the user has begun to type. Reading the instructions takes the model seconds."""
+        self.needed()
+        _, folders, level = self.check("-", folders, level)
+        with self.lock:
+            if (not isinstance(engine.current_server(), LlamaServer) or self.busy() or self._queue or self.talking()
+                    or engine.busy() or self._spare and self._spare.setup == self._setup(typed=(folders, level))):
+                return
+            self.drop_prepared()
+            spare = self._spare = Run(self, self._new("", folders, level))
+            spare.setup = self._setup(typed=(folders, level))
+        threading.Thread(target=spare.prepare, args=(True,), daemon=True).start()
+
+        def unused() -> None:
+            if self._spare is spare:
+                self.drop_prepared()
+        timer = threading.Timer(SPARE_SECONDS, unused)
+        timer.daemon = True
+        timer.start()
 
     def prepare(self, run_id: str) -> None:
         """For the conversation with this id, or for a new one."""
@@ -866,10 +900,10 @@ class Manager:
             spare.setup = self._setup(bool(old))
         threading.Thread(target=spare.prepare, args=(not old,), daemon=True).start()
 
-    def _take_prepared(self, data: dict | None) -> Run | None:
+    def _take_prepared(self, data: dict | None, typed: tuple | None = None) -> Run | None:
         """The prepared task, if it fits: for this conversation, or for a new one."""
         spare, self._spare = self._spare, None
-        if spare and spare.setup == self._setup(bool(data)) and (spare.data is data if data else not spare.data["task"]):
+        if spare and spare.setup == self._setup(bool(data), typed) and (spare.data is data if data else not spare.data["task"]):
             return spare
         if spare:
             self._forget(spare)
@@ -1003,9 +1037,9 @@ class Manager:
         if not schedule:
             LAMPS.wake(task)
         run = None
-        if voice:
+        if not schedule:
             with self.lock:
-                run = self._take_prepared(None)
+                run = self._take_prepared(None, None if voice else (folders, level))
         run = run or Run(self, self._new(task, folders, level, schedule, voice))
         data = run.data
         data.update(task=task, message=task)
@@ -1053,6 +1087,7 @@ class Manager:
             old.data["seen"] = True
             if old.data["status"] in LIVE and not old._stopping:
                 old.ctx.known_urls |= urls_in(text)
+                old.ctx.desktop.new_request()
                 old.send({"type": "prompt", "message": old.with_memory(text) + _about(quote), "streamingBehavior": "steer"})
             elif old.data["status"] == "queued" or old.data["status"] in LIVE:
                 raise ValueError("Wait for this task to start or stop first.")

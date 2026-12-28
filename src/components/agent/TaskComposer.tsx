@@ -55,6 +55,12 @@ export function TaskComposer({ state, editing, onDone, onCancelEdit, onOpen, dro
     if (item.folder) setFolders((had) => { const left = had.filter((f) => f !== item.path); return left.length ? left : state.settings.folders; });
   };
 
+  // Juno reads its instructions while the user types, so the task starts sooner.
+  const started = task.trim().length > 2 && repeat === "now" && !editing;
+  useEffect(() => {
+    if (started) void api("/agent/prepare", "POST", { folders, level }).catch(() => undefined);
+  }, [started, folders, level]);
+
   const submit = async () => {
     setError("");
     setSending(true);

@@ -20,6 +20,11 @@ class NewRun(BaseModel):
     files: list[str] = []  # dropped on the task
 
 
+class Prepare(BaseModel):
+    folders: list[str] | None = None
+    level: str | None = None
+
+
 class Reply(BaseModel):
     text: str
     quote: str = Field("", max_length=4000)  # part of an answer that it is about
@@ -70,6 +75,13 @@ def run(run_id: str) -> dict:
 @router.post("/runs")
 def add(body: NewRun) -> dict:
     return {"id": _try(manager.add, body.task, body.folders, body.level, files=body.files)["id"]}
+
+
+@router.post("/prepare")
+def prepare(body: Prepare) -> dict:
+    """The user has begun to type a task."""
+    _try(manager.prepare_typed, body.folders, body.level)
+    return {"ok": True}
 
 
 @router.post("/runs/{run_id}/reply")
